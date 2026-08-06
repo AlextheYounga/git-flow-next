@@ -82,7 +82,7 @@ func TestFinishReleaseWithCustomTag(t *testing.T) {
 	}
 
 	// Create a release branch
-	output, err = testutil.RunGitFlow(t, dir, "release", "start", "1.2.0")
+	output, err = testutil.RunGitFlow(t, dir, "release", "start", "1.2.1")
 	if err != nil {
 		t.Fatalf("Failed to create release branch: %v\nOutput: %s", err, output)
 	}
@@ -98,7 +98,7 @@ func TestFinishReleaseWithCustomTag(t *testing.T) {
 		t.Fatalf("Failed to commit file: %v", err)
 	}
 
-	output, err = testutil.RunGitFlow(t, dir, "release", "finish", "1.2.0", "--tagname", "v1.2.0-beta")
+	output, err = testutil.RunGitFlow(t, dir, "release", "finish", "1.2.1", "--tagname", "v1.2.1-beta")
 	if err != nil {
 		t.Fatalf("Failed to finish release branch: %v\nOutput: %s", err, output)
 	}
@@ -108,11 +108,11 @@ func TestFinishReleaseWithCustomTag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to list tags: %v", err)
 	}
-	if !strings.Contains(output, "v1.2.0-beta") {
-		t.Error("Expected tag 'v1.2.0-beta' to be created")
+	if !strings.Contains(output, "v1.2.1-beta") {
+		t.Error("Expected tag 'v1.2.1-beta' to be created")
 	}
-	if strings.Contains(output, "1.2.0") && !strings.Contains(output, "v1.2.0-beta") {
-		t.Error("Expected tag to use custom name 'v1.2.0-beta' instead of '1.2.0'")
+	if strings.Contains(output, "1.2.1") && !strings.Contains(output, "v1.2.1-beta") {
+		t.Error("Expected tag to use custom name 'v1.2.1-beta' instead of '1.2.1'")
 	}
 }
 
