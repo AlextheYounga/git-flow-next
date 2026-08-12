@@ -86,6 +86,7 @@ func registerBranchCommand(branchType string) {
 			// Get fetch flag values
 			fetch, _ := cmd.Flags().GetBool("fetch")
 			noFetch, _ := cmd.Flags().GetBool("no-fetch")
+			docs, _ := cmd.Flags().GetBool("docs")
 
 			// Pass nil if no flags are set, otherwise create an appropriate bool pointer
 			var shouldFetch *bool
@@ -111,13 +112,14 @@ func registerBranchCommand(branchType string) {
 			}
 
 			// Call the generic start command with the branch type, name, base, and fetch flags
-			StartCommand(branchType, name, base, shouldFetch)
+			StartCommand(branchType, name, base, shouldFetch, docs)
 		},
 	}
 
 	// Add fetch-related flags
 	startCmd.Flags().Bool("fetch", false, "Fetch from remote before creating branch")
 	startCmd.Flags().Bool("no-fetch", false, "Don't fetch from remote before creating branch")
+	startCmd.Flags().Bool("docs", false, "Create planning documents in the new worktree")
 
 	branchCmd.AddCommand(startCmd)
 

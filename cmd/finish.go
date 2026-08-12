@@ -233,7 +233,7 @@ func executeFinish(repo *git.Repo, branchType string, name string, continueOp bo
 
 	// Resolve all options once before starting operations
 	resolvedOptions := config.ResolveFinishOptions(cfg, branchType, shortName, tagOptions, retentionOptions, mergeOptions, fetch, noVerify, push, pushTag)
-	if resolvedOptions.RemoveWorktree && !resolvedOptions.ForceRemoveWorktree && !resolvedOptions.Keep && !resolvedOptions.KeepLocal {
+	if (resolvedOptions.RemoveWorktree || isGitFlowStartWorktree(repo, name)) && !resolvedOptions.ForceRemoveWorktree && !resolvedOptions.Keep && !resolvedOptions.KeepLocal {
 		if err := preflightWorktreeRemoval(repo, name, false); err != nil {
 			return err
 		}
@@ -1044,7 +1044,7 @@ func deleteBranchesIfNeeded(repo *git.Repo, state *mergestate.MergeState, remote
 		// A branch checked out in a linked worktree cannot be deleted by git.
 		// When enabled, remove that worktree (refusing to force-remove a dirty
 		// one unless forceRemoveWorktree is set) before deleting the branch.
-		if removeWorktree {
+		if removeWorktree || isGitFlowStartWorktree(repo, state.FullBranchName) {
 			if err := removeWorktreeForBranch(repo, state.FullBranchName, forceRemoveWorktree); err != nil {
 				return err
 			}

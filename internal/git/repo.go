@@ -161,6 +161,15 @@ func (r *Repo) BranchOrCommitExists(ref string) error {
 
 // CreateBranch creates a new branch
 func (r *Repo) CreateBranch(name string, startPoint string) error {
+	return r.createBranch(name, startPoint, true)
+}
+
+// CreateBranchWithoutCheckout creates a branch without changing the current checkout.
+func (r *Repo) CreateBranchWithoutCheckout(name string, startPoint string) error {
+	return r.createBranch(name, startPoint, false)
+}
+
+func (r *Repo) createBranch(name string, startPoint string, checkout bool) error {
 	// Check if we have any commits
 	hasCommits, err := r.HasCommits()
 	if err != nil {
@@ -184,8 +193,13 @@ func (r *Repo) CreateBranch(name string, startPoint string) error {
 		startPoint = currentBranch
 	}
 
-	if _, err := r.gitCmd("checkout", "-b", name, startPoint).Output(); err != nil {
+	if _, err := r.gitCmd("branch", name, startPoint).Output(); err != nil {
 		return fmt.Errorf("failed to create branch: %w", err)
+	}
+	if checkout {
+		if _, err := r.gitCmd("checkout", name).Output(); err != nil {
+			return fmt.Errorf("failed to checkout branch: %w", err)
+		}
 	}
 	return nil
 }
@@ -239,6 +253,15 @@ func (r *Repo) WorktreeForBranch(branch string) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// AddWorktree creates a linked worktree for an existing local branch.
+func (r *Repo) AddWorktree(path, branch string) error {
+	output, err := r.gitCmd("worktree", "add", path, branch).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to create worktree at '%s': %s", path, strings.TrimSpace(string(output)))
+	}
+	return nil
 }
 
 // RemoveWorktree removes the linked worktree at the given path. If force is

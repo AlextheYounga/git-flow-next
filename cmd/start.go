@@ -3,7 +3,10 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
+	"github.com/gittower/git-flow-next/internal/agents"
 	"github.com/gittower/git-flow-next/internal/config"
 	"github.com/gittower/git-flow-next/internal/errors"
 	"github.com/gittower/git-flow-next/internal/git"
@@ -13,9 +16,9 @@ import (
 // StartCommand is the implementation of the start command for topic branches
 // If shouldFetch is nil, the function will check config for fetch preference
 // If base is empty, the function will use the configured starting point
-func StartCommand(branchType string, name string, base string, shouldFetch *bool) {
+func StartCommand(branchType string, name string, base string, shouldFetch *bool, docs bool) {
 	repo := mustOpenRepo()
-	if err := start(repo, branchType, name, base, shouldFetch); err != nil {
+	if err := start(repo, branchType, name, base, shouldFetch, docs); err != nil {
 		var exitCode errors.ExitCode
 		if flowErr, ok := err.(errors.Error); ok {
 			exitCode = flowErr.ExitCode()
@@ -28,7 +31,7 @@ func StartCommand(branchType string, name string, base string, shouldFetch *bool
 }
 
 // start performs the actual branch creation logic with optional fetch and returns any errors
-func start(repo *git.Repo, branchType string, name string, base string, shouldFetch *bool) error {
+func start(repo *git.Repo, branchType string, name string, base string, shouldFetch *bool, docs bool) error {
 	// Validate that git-flow is initialized
 	initialized, err := config.IsInitialized(repo)
 	if err != nil {
@@ -101,12 +104,12 @@ func start(repo *git.Repo, branchType string, name string, base string, shouldFe
 
 	// Run start operation wrapped with hooks
 	return hooks.WithHooks(repo, branchType, hooks.HookActionStart, hookCtx, func() error {
-		return executeStart(repo, branchType, name, base, shouldFetch, cfg, branchConfig, fullBranchName, startPoint)
+		return executeStart(repo, branchType, name, base, shouldFetch, docs, cfg, branchConfig, fullBranchName, startPoint)
 	})
 }
 
 // executeStart performs the actual start operation (called within hooks wrapper)
-func executeStart(repo *git.Repo, branchType string, name string, base string, shouldFetch *bool, cfg *config.Config, branchConfig config.BranchConfig, fullBranchName string, startPoint string) error {
+func executeStart(repo *git.Repo, branchType string, name string, base string, shouldFetch *bool, docs bool, cfg *config.Config, branchConfig config.BranchConfig, fullBranchName string, startPoint string) error {
 	// Determine if we should fetch using the shared resolver (default true for start):
 	// Layer 1 default -> gitflow.<type>.start.fetch config -> CLI flag.
 	remoteName := cfg.Remote
@@ -132,7 +135,7 @@ func executeStart(repo *git.Repo, branchType string, name string, base string, s
 	}
 
 	// Create branch
-	err := repo.CreateBranch(fullBranchName, startPoint)
+	err := repo.CreateBranchWithoutCheckout(fullBranchName, startPoint)
 	if err != nil {
 		return &errors.GitError{Operation: "create branch", Err: err}
 	}
@@ -143,5 +146,52 @@ func executeStart(repo *git.Repo, branchType string, name string, base string, s
 	}
 
 	fmt.Printf("Created branch '%s' from '%s'\n", fullBranchName, startPoint)
+	worktreePath := filepath.Join(repo.WorkTree(), ".worktrees", filepath.FromSlash(fullBranchName))
+	if err := repo.AddWorktree(worktreePath, fullBranchName); err != nil {
+		_ = repo.DeleteBranch(fullBranchName, true)
+		return err
+	}
+	if err := ensureWorktreeExcluded(repo); err != nil {
+		_ = repo.RemoveWorktree(worktreePath, true)
+		_ = repo.DeleteBranch(fullBranchName, true)
+		return err
+	}
+	if docs {
+		planPath, err := agents.WritePlanDocs(worktreePath, fullBranchName)
+		if err != nil {
+			_ = repo.RemoveWorktree(worktreePath, true)
+			_ = repo.DeleteBranch(fullBranchName, true)
+			return err
+		}
+		fmt.Printf("Created plan docs '%s'\n", planPath)
+	}
+	fmt.Printf("Created worktree '%s'\n", worktreePath)
 	return nil
+}
+
+func ensureWorktreeExcluded(repo *git.Repo) error {
+	infoDir := filepath.Join(repo.CommonGitDir(), "info")
+	if err := os.MkdirAll(infoDir, 0o755); err != nil {
+		return fmt.Errorf("create Git info directory: %w", err)
+	}
+	path := filepath.Join(infoDir, "exclude")
+	contents, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read Git exclude file: %w", err)
+	}
+	if strings.Contains(string(contents), "# begin git-flow-next") {
+		return nil
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		return fmt.Errorf("open Git exclude file: %w", err)
+	}
+	defer file.Close()
+	if len(contents) > 0 && !strings.HasSuffix(string(contents), "\n") {
+		if _, err := file.WriteString("\n"); err != nil {
+			return err
+		}
+	}
+	_, err = file.WriteString("# begin git-flow-next\n/.worktrees/\n# end git-flow-next\n")
+	return err
 }

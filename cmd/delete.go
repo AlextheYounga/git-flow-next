@@ -192,7 +192,7 @@ func performDelete(repo *git.Repo, branchType, name, fullBranchName string, bran
 	// Delete the branch with appropriate flag. If the branch is checked out in a
 	// linked worktree, git refuses to delete it; when enabled, remove that
 	// worktree first (refusing to force-remove a dirty one unless requested).
-	if removeWorktreeResolved {
+	if removeWorktreeResolved || isGitFlowStartWorktree(repo, fullBranchName) {
 		if err := removeWorktreeForBranch(repo, fullBranchName, forceRemoveWorktreeResolved); err != nil {
 			return err
 		}

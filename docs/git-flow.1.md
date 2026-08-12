@@ -41,6 +41,9 @@ This implementation maintains compatibility with existing git-flow repositories 
 **version**
 : Show version information.
 
+**agents**
+: Materialize embedded agent documentation and create clarification records. See the `agents` command help.
+
 ### Topic Branch Commands
 
 Topic branch commands are dynamically generated based on your configuration. Default types include **feature**, **release**, **hotfix**, **support**, plus any custom types you define.
@@ -48,7 +51,7 @@ Topic branch commands are dynamically generated based on your configuration. Def
 Each topic branch type supports these subcommands:
 
 **start** *name* [*base*]
-: Create new topic branch. See **git-flow-start**(1).
+: Create a new topic branch in a linked worktree. See **git-flow-start**(1).
 
 **finish** [*name*]
 : Complete and merge topic branch. See **git-flow-finish**(1).

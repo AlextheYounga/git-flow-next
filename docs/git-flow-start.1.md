@@ -2,7 +2,7 @@
 
 ## NAME
 
-git-flow-start - Create and checkout topic branches
+git-flow-start - Create topic branches in linked worktrees
 
 ## SYNOPSIS
 
@@ -10,7 +10,7 @@ git-flow-start - Create and checkout topic branches
 
 ## DESCRIPTION
 
-Create and checkout a new topic branch of the specified type. This command works with any topic branch type (feature, release, hotfix, support, or custom types defined in your configuration).
+Create a new topic branch of the specified type in a linked worktree. The current checkout remains on its original branch. This command works with any topic branch type (feature, release, hotfix, support, or custom types defined in your configuration).
 
 The new branch is created from the configured starting point for the topic branch type, or from the specified base commit/branch if provided.
 
@@ -34,6 +34,11 @@ By default, start fetches from the remote before creating the branch, so its rem
 
 **--no-fetch**
 : Don't fetch from remote before creating branch. Use this to opt out of the default fetch. Overrides git config setting `gitflow.<type>.start.fetch`.
+
+**--docs**
+: Create `docs/plans/<branch>/01-idea.md`, `02-plan.md`, and `03-tasks.md` in the new worktree.
+
+The linked worktree is created at `.worktrees/<branch-name>`. The command prints its path after creation.
 
 ## BRANCH NAMING
 
@@ -67,6 +72,11 @@ Each topic branch type has a configured starting point:
 Start a new feature:
 ```bash
 git flow feature start user-authentication
+```
+
+Start a feature with planning documents:
+```bash
+git flow feature start user-authentication --docs
 ```
 
 Start a release:
@@ -159,7 +169,7 @@ The start command performs several validations:
 ```bash
 # Start (fetches from the remote by default) and immediately publish
 git flow feature start new-api
-git push -u origin feature/new-api
+git -C .worktrees/feature/new-api push -u origin feature/new-api
 ```
 
 ### Team Workflow
@@ -194,6 +204,7 @@ git flow feature start team-feature
 
 ## NOTES
 
+- The new topic branch is checked out in `.worktrees/<branch-name>/`; the current checkout remains unchanged
 - Branch names should not include the prefix (it's added automatically)
 - Start fetches by default so you begin from the latest changes; use **--no-fetch** (or `gitflow.<type>.start.fetch false`) to opt out
 - Custom topic branch types work exactly like built-in types

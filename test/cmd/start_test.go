@@ -2,6 +2,7 @@ package cmd_test
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -42,6 +43,33 @@ func TestStartFeatureBranch(t *testing.T) {
 	_, err = testutil.RunGit(t, dir, "merge-base", "--is-ancestor", "develop", "feature/my-feature")
 	if err != nil {
 		t.Errorf("Expected 'feature/my-feature' to be based on 'develop'")
+	}
+}
+
+func TestStartCreatesLinkedWorktreeAndKeepsCurrentBranch(t *testing.T) {
+	t.Parallel()
+	dir := testutil.SetupTestRepo(t)
+	defer testutil.CleanupTestRepo(t, dir)
+
+	if _, err := testutil.RunGitFlow(t, dir, "init", "--defaults"); err != nil {
+		t.Fatal(err)
+	}
+	originalBranch := testutil.GetCurrentBranch(t, dir)
+	output, err := testutil.RunGitFlow(t, dir, "feature", "start", "linked-worktree", "--docs")
+	if err != nil {
+		t.Fatalf("start failed: %v\n%s", err, output)
+	}
+	if got := testutil.GetCurrentBranch(t, dir); got != originalBranch {
+		t.Fatalf("current branch = %q, want %s", got, originalBranch)
+	}
+	worktree := filepath.Join(dir, ".worktrees", "feature", "linked-worktree")
+	if got := testutil.GetCurrentBranch(t, worktree); got != "feature/linked-worktree" {
+		t.Fatalf("worktree branch = %q", got)
+	}
+	for _, name := range []string{"01-idea.md", "02-plan.md", "03-tasks.md"} {
+		if !testutil.FileExists(t, worktree, filepath.Join("docs/plans/feature/linked-worktree", name)) {
+			t.Errorf("missing plan file %s", name)
+		}
 	}
 }
 
