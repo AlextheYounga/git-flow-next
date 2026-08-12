@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/AlecAivazis/survey/v2"
 	"github.com/gittower/git-flow-next/internal/git"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -44,8 +45,8 @@ func chooseWorktree(worktrees []git.Worktree, input *os.File) (git.Worktree, err
 	return selectWorktree(worktrees, input, os.Stdout)
 }
 
-func selectWorktree(worktrees []git.Worktree, input *os.File, output io.Writer) (git.Worktree, error) {
-	if term.IsTerminal(int(input.Fd())) {
+func selectWorktree(worktrees []git.Worktree, input, output *os.File) (git.Worktree, error) {
+	if term.IsTerminal(int(input.Fd())) && term.IsTerminal(int(output.Fd())) {
 		return selectWorktreeInteractively(worktrees, input, output)
 	}
 	return selectWorktreeByNumber(worktrees, input, output)
@@ -67,61 +68,27 @@ func selectWorktreeByNumber(worktrees []git.Worktree, input *os.File, output io.
 	return worktrees[selection-1], nil
 }
 
-func selectWorktreeInteractively(worktrees []git.Worktree, input *os.File, output io.Writer) (git.Worktree, error) {
-	state, err := term.MakeRaw(int(input.Fd()))
-	if err != nil {
-		return git.Worktree{}, fmt.Errorf("enable interactive worktree selection: %w", err)
+func selectWorktreeInteractively(worktrees []git.Worktree, input, output *os.File) (git.Worktree, error) {
+	options := make([]string, len(worktrees))
+	for i, worktree := range worktrees {
+		options[i] = fmt.Sprintf("%s  [%s]", worktree.Path, worktree.Branch)
 	}
-	defer term.Restore(int(input.Fd()), state)
 
-	selection := 0
-	rendered := false
-	render := func() {
-		if rendered {
-			fmt.Fprintf(output, "\x1b[%dA", len(worktrees))
-		}
-		for i, worktree := range worktrees {
-			marker := " "
-			if i == selection {
-				marker = ">"
-			}
-			fmt.Fprintf(output, "\x1b[2K%s %s  [%s]\n", marker, worktree.Path, worktree.Branch)
-		}
-		fmt.Fprint(output, "\x1b[2KEnter to select, arrows to move, Ctrl-C to cancel")
-		rendered = true
+	selected := options[0]
+	prompt := &survey.Select{
+		Message: "Choose a worktree:",
+		Options: options,
+		Default: options[0],
 	}
-	render()
-
-	var key [1]byte
-	for {
-		if _, err := input.Read(key[:]); err != nil {
-			return git.Worktree{}, fmt.Errorf("read worktree selection: %w", err)
-		}
-		switch key[0] {
-		case '\r', '\n':
-			fmt.Fprint(output, "\n")
-			return worktrees[selection], nil
-		case 3:
-			return git.Worktree{}, fmt.Errorf("worktree selection cancelled")
-		case 27:
-			var sequence [2]byte
-			if _, err := io.ReadFull(input, sequence[:]); err != nil {
-				return git.Worktree{}, fmt.Errorf("read worktree selection: %w", err)
-			}
-			if sequence[0] != '[' {
-				continue
-			}
-			switch sequence[1] {
-			case 'A':
-				selection = (selection + len(worktrees) - 1) % len(worktrees)
-			case 'B':
-				selection = (selection + 1) % len(worktrees)
-			default:
-				continue
-			}
-			render()
+	if err := survey.AskOne(prompt, &selected, survey.WithStdio(input, output, os.Stderr)); err != nil {
+		return git.Worktree{}, fmt.Errorf("select worktree: %w", err)
+	}
+	for i, option := range options {
+		if selected == option {
+			return worktrees[i], nil
 		}
 	}
+	return git.Worktree{}, fmt.Errorf("selected worktree is unavailable")
 }
 
 func copyToClipboard(path string) error {
