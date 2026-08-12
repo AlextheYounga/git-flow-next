@@ -14,7 +14,6 @@ This directory contains comprehensive manpage-style documentation for all git-fl
 - **git-flow-hotfix.1.md** - Hotfix branch management
 - **git-flow-overview.1.md** - Repository workflow overview
 - **git-flow-completion.1.md** - Shell completion script generation
-- **git-flow-agents.1.md** - Agent documentation and planning commands
 - **git-flow-worktrees.1.md** - Interactive worktree selection
 
 ### Configuration Documentation (Section 5)

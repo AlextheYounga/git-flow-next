@@ -35,9 +35,6 @@ By default, start fetches from the remote before creating the branch, so its rem
 **--no-fetch**
 : Don't fetch from remote before creating branch. Use this to opt out of the default fetch. Overrides git config setting `gitflow.<type>.start.fetch`.
 
-**--docs**
-: Create `docs/plans/<branch>/01-idea.md`, `02-plan.md`, and `03-tasks.md` in the new worktree.
-
 The linked worktree is created at `.worktrees/<branch-name>`. The command prints its path after creation.
 
 ## BRANCH NAMING
@@ -72,11 +69,6 @@ Each topic branch type has a configured starting point:
 Start a new feature:
 ```bash
 git flow feature start user-authentication
-```
-
-Start a feature with planning documents:
-```bash
-git flow feature start user-authentication --docs
 ```
 
 Start a release:

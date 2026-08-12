@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/gittower/git-flow-next/internal/agents"
 	"github.com/gittower/git-flow-next/internal/config"
 	"github.com/gittower/git-flow-next/internal/errors"
 	"github.com/gittower/git-flow-next/internal/git"
@@ -16,9 +15,9 @@ import (
 // StartCommand is the implementation of the start command for topic branches
 // If shouldFetch is nil, the function will check config for fetch preference
 // If base is empty, the function will use the configured starting point
-func StartCommand(branchType string, name string, base string, shouldFetch *bool, docs bool) {
+func StartCommand(branchType string, name string, base string, shouldFetch *bool) {
 	repo := mustOpenRepo()
-	if err := start(repo, branchType, name, base, shouldFetch, docs); err != nil {
+	if err := start(repo, branchType, name, base, shouldFetch); err != nil {
 		var exitCode errors.ExitCode
 		if flowErr, ok := err.(errors.Error); ok {
 			exitCode = flowErr.ExitCode()
@@ -31,7 +30,7 @@ func StartCommand(branchType string, name string, base string, shouldFetch *bool
 }
 
 // start performs the actual branch creation logic with optional fetch and returns any errors
-func start(repo *git.Repo, branchType string, name string, base string, shouldFetch *bool, docs bool) error {
+func start(repo *git.Repo, branchType string, name string, base string, shouldFetch *bool) error {
 	// Validate that git-flow is initialized
 	initialized, err := config.IsInitialized(repo)
 	if err != nil {
@@ -104,12 +103,12 @@ func start(repo *git.Repo, branchType string, name string, base string, shouldFe
 
 	// Run start operation wrapped with hooks
 	return hooks.WithHooks(repo, branchType, hooks.HookActionStart, hookCtx, func() error {
-		return executeStart(repo, branchType, name, base, shouldFetch, docs, cfg, branchConfig, fullBranchName, startPoint)
+		return executeStart(repo, branchType, name, base, shouldFetch, cfg, branchConfig, fullBranchName, startPoint)
 	})
 }
 
 // executeStart performs the actual start operation (called within hooks wrapper)
-func executeStart(repo *git.Repo, branchType string, name string, base string, shouldFetch *bool, docs bool, cfg *config.Config, branchConfig config.BranchConfig, fullBranchName string, startPoint string) error {
+func executeStart(repo *git.Repo, branchType string, name string, base string, shouldFetch *bool, cfg *config.Config, branchConfig config.BranchConfig, fullBranchName string, startPoint string) error {
 	// Determine if we should fetch using the shared resolver (default true for start):
 	// Layer 1 default -> gitflow.<type>.start.fetch config -> CLI flag.
 	remoteName := cfg.Remote
@@ -155,15 +154,6 @@ func executeStart(repo *git.Repo, branchType string, name string, base string, s
 		_ = repo.RemoveWorktree(worktreePath, true)
 		_ = repo.DeleteBranch(fullBranchName, true)
 		return err
-	}
-	if docs {
-		planPath, err := agents.WritePlanDocs(worktreePath, fullBranchName)
-		if err != nil {
-			_ = repo.RemoveWorktree(worktreePath, true)
-			_ = repo.DeleteBranch(fullBranchName, true)
-			return err
-		}
-		fmt.Printf("Created plan docs '%s'\n", planPath)
 	}
 	fmt.Printf("Created worktree '%s'\n", worktreePath)
 	return nil
