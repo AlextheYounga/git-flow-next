@@ -41,7 +41,7 @@ This implementation maintains compatibility with existing git-flow repositories 
 **version**
 : Show version information.
 
-**worktrees**
+**worktree**
 : Choose a Git worktree interactively and copy its path to the clipboard.
 
 ### Topic Branch Commands

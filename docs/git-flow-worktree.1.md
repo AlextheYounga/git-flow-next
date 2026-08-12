@@ -1,10 +1,10 @@
-# git-flow-worktrees(1)
+# git-flow-worktree(1)
 
 ## NAME
-git-flow-worktrees - choose a worktree and copy its path
+git-flow-worktree - choose a worktree and copy its path
 
 ## SYNOPSIS
-`git flow worktrees`
+`git flow worktree`
 
 ## DESCRIPTION
 Lists the repository worktrees and presents an arrow-key selector. Use Up/Down to move, Enter to select, and Ctrl-C to cancel. The selected path is copied to the clipboard and printed with its branch and expected plan directory. When standard input or output is not a terminal, a numbered selection is used instead.

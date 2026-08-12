@@ -16,8 +16,8 @@ import (
 	"golang.org/x/term"
 )
 
-var worktreesCmd = &cobra.Command{
-	Use:   "worktrees",
+var worktreeCmd = &cobra.Command{
+	Use:   "worktree",
 	Short: "Choose a worktree and copy its path",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -107,5 +107,5 @@ func copyToClipboard(path string) error {
 }
 
 func init() {
-	rootCmd.AddCommand(worktreesCmd)
+	rootCmd.AddCommand(worktreeCmd)
 }
