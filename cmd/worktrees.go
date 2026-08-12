@@ -3,6 +3,7 @@ package cmd
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/gittower/git-flow-next/internal/git"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 var worktreesCmd = &cobra.Command{
@@ -39,10 +41,21 @@ var worktreesCmd = &cobra.Command{
 }
 
 func chooseWorktree(worktrees []git.Worktree, input *os.File) (git.Worktree, error) {
-	for i, worktree := range worktrees {
-		fmt.Printf("%d. %s  [%s]\n", i+1, worktree.Path, worktree.Branch)
+	return selectWorktree(worktrees, input, os.Stdout)
+}
+
+func selectWorktree(worktrees []git.Worktree, input *os.File, output io.Writer) (git.Worktree, error) {
+	if term.IsTerminal(int(input.Fd())) {
+		return selectWorktreeInteractively(worktrees, input, output)
 	}
-	fmt.Print("Choose a worktree [1]: ")
+	return selectWorktreeByNumber(worktrees, input, output)
+}
+
+func selectWorktreeByNumber(worktrees []git.Worktree, input *os.File, output io.Writer) (git.Worktree, error) {
+	for i, worktree := range worktrees {
+		fmt.Fprintf(output, "%d. %s  [%s]\n", i+1, worktree.Path, worktree.Branch)
+	}
+	fmt.Fprint(output, "Choose a worktree [1]: ")
 	selection := 1
 	line, err := bufio.NewReader(input).ReadString('\n')
 	if err == nil && strings.TrimSpace(line) != "" {
@@ -52,6 +65,63 @@ func chooseWorktree(worktrees []git.Worktree, input *os.File) (git.Worktree, err
 		}
 	}
 	return worktrees[selection-1], nil
+}
+
+func selectWorktreeInteractively(worktrees []git.Worktree, input *os.File, output io.Writer) (git.Worktree, error) {
+	state, err := term.MakeRaw(int(input.Fd()))
+	if err != nil {
+		return git.Worktree{}, fmt.Errorf("enable interactive worktree selection: %w", err)
+	}
+	defer term.Restore(int(input.Fd()), state)
+
+	selection := 0
+	rendered := false
+	render := func() {
+		if rendered {
+			fmt.Fprintf(output, "\x1b[%dA", len(worktrees))
+		}
+		for i, worktree := range worktrees {
+			marker := " "
+			if i == selection {
+				marker = ">"
+			}
+			fmt.Fprintf(output, "\x1b[2K%s %s  [%s]\n", marker, worktree.Path, worktree.Branch)
+		}
+		fmt.Fprint(output, "\x1b[2KEnter to select, arrows to move, Ctrl-C to cancel")
+		rendered = true
+	}
+	render()
+
+	var key [1]byte
+	for {
+		if _, err := input.Read(key[:]); err != nil {
+			return git.Worktree{}, fmt.Errorf("read worktree selection: %w", err)
+		}
+		switch key[0] {
+		case '\r', '\n':
+			fmt.Fprint(output, "\n")
+			return worktrees[selection], nil
+		case 3:
+			return git.Worktree{}, fmt.Errorf("worktree selection cancelled")
+		case 27:
+			var sequence [2]byte
+			if _, err := io.ReadFull(input, sequence[:]); err != nil {
+				return git.Worktree{}, fmt.Errorf("read worktree selection: %w", err)
+			}
+			if sequence[0] != '[' {
+				continue
+			}
+			switch sequence[1] {
+			case 'A':
+				selection = (selection + len(worktrees) - 1) % len(worktrees)
+			case 'B':
+				selection = (selection + 1) % len(worktrees)
+			default:
+				continue
+			}
+			render()
+		}
+	}
 }
 
 func copyToClipboard(path string) error {
