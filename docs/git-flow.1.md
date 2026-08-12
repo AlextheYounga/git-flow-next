@@ -44,6 +44,9 @@ This implementation maintains compatibility with existing git-flow repositories 
 **agents**
 : Materialize embedded agent documentation and create clarification records. See the `agents` command help.
 
+**worktrees**
+: Choose a Git worktree interactively and copy its path to the clipboard.
+
 ### Topic Branch Commands
 
 Topic branch commands are dynamically generated based on your configuration. Default types include **feature**, **release**, **hotfix**, **support**, plus any custom types you define.

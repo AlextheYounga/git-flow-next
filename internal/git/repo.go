@@ -56,6 +56,12 @@ type Repo struct {
 	commonGitDir string // absolute path to the shared (common) git dir
 }
 
+// Worktree describes one entry from `git worktree list --porcelain`.
+type Worktree struct {
+	Path   string
+	Branch string
+}
+
 // WorkTree returns the absolute path to the repository's work-tree root.
 func (r *Repo) WorkTree() string { return r.workTree }
 
@@ -232,27 +238,53 @@ func (r *Repo) DeleteBranch(branch string, force bool) error {
 // after they have already switched off the branch, so the current worktree can
 // never hold it. It parses `git worktree list --porcelain`.
 func (r *Repo) WorktreeForBranch(branch string) (string, error) {
-	output, err := r.gitCmd("worktree", "list", "--porcelain").Output()
+	worktrees, err := r.ListWorktrees()
 	if err != nil {
-		return "", fmt.Errorf("failed to list worktrees: %w", err)
+		return "", err
 	}
-
-	target := "branch refs/heads/" + branch
 	current := filepath.Clean(r.workTree)
-	var path string
-	for _, line := range strings.Split(string(output), "\n") {
-		switch {
-		case strings.HasPrefix(line, "worktree "):
-			path = strings.TrimSpace(strings.TrimPrefix(line, "worktree "))
-		case strings.TrimSpace(line) == target:
-			if path != "" && filepath.Clean(path) != current {
-				return path, nil
-			}
-		case strings.TrimSpace(line) == "":
-			path = ""
+	for _, worktree := range worktrees {
+		if worktree.Branch == branch && filepath.Clean(worktree.Path) != current {
+			return worktree.Path, nil
 		}
 	}
 	return "", nil
+}
+
+// ListWorktrees returns all worktrees in the repository.
+func (r *Repo) ListWorktrees() ([]Worktree, error) {
+	output, err := r.gitCmd("worktree", "list", "--porcelain").Output()
+	if err != nil {
+		return nil, fmt.Errorf("failed to list worktrees: %w", err)
+	}
+	return ParseWorktrees(string(output)), nil
+}
+
+// ParseWorktrees parses porcelain output from `git worktree list`.
+func ParseWorktrees(output string) []Worktree {
+	var worktrees []Worktree
+	var path, branch string
+	flush := func() {
+		if path != "" {
+			if branch == "" {
+				branch = "detached HEAD"
+			}
+			worktrees = append(worktrees, Worktree{Path: path, Branch: branch})
+		}
+		path, branch = "", ""
+	}
+	for _, line := range strings.Split(output, "\n") {
+		switch {
+		case strings.HasPrefix(line, "worktree "):
+			path = strings.TrimSpace(strings.TrimPrefix(line, "worktree "))
+		case strings.HasPrefix(line, "branch "):
+			branch = strings.TrimPrefix(strings.TrimSpace(line), "branch refs/heads/")
+		case strings.TrimSpace(line) == "":
+			flush()
+		}
+	}
+	flush()
+	return worktrees
 }
 
 // AddWorktree creates a linked worktree for an existing local branch.
