@@ -51,7 +51,7 @@ Topic branch commands are dynamically generated based on your configuration. Def
 Each topic branch type supports these subcommands:
 
 **start** *name* [*base*]
-: Create a new topic branch in a linked worktree. See **git-flow-start**(1).
+: Create a new topic branch, using a linked worktree where supported. See **git-flow-start**(1).
 
 **finish** [*name*]
 : Complete and merge topic branch. See **git-flow-finish**(1).

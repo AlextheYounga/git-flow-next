@@ -133,7 +133,20 @@ func executeStart(repo *git.Repo, branchType string, name string, base string, s
 		return &errors.BranchNotFoundError{BranchName: startPoint}
 	}
 
-	// Create branch
+	// Release branches stay in the main worktree so release preparation remains
+	// tied to the current checkout. Other branch types use linked worktrees.
+	if branchType == "release" {
+		if err := repo.CreateBranch(fullBranchName, startPoint); err != nil {
+			return &errors.GitError{Operation: "create branch", Err: err}
+		}
+		if err := repo.SetBaseBranch(fullBranchName, startPoint); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: Failed to store base branch: %v\n", err)
+		}
+		fmt.Printf("Created branch '%s' from '%s'\n", fullBranchName, startPoint)
+		return nil
+	}
+
+	// Create branch without changing the current checkout.
 	err := repo.CreateBranchWithoutCheckout(fullBranchName, startPoint)
 	if err != nil {
 		return &errors.GitError{Operation: "create branch", Err: err}

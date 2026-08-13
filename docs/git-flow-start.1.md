@@ -2,7 +2,7 @@
 
 ## NAME
 
-git-flow-start - Create topic branches in linked worktrees
+git-flow-start - Create topic branches, using linked worktrees where supported
 
 ## SYNOPSIS
 
@@ -10,7 +10,7 @@ git-flow-start - Create topic branches in linked worktrees
 
 ## DESCRIPTION
 
-Create a new topic branch of the specified type in a linked worktree. The current checkout remains on its original branch. This command works with any topic branch type (feature, release, hotfix, support, or custom types defined in your configuration).
+Create a new topic branch of the specified type. Feature, hotfix, support, and custom topic branches are created in linked worktrees while the current checkout remains unchanged. Release branches are created and checked out in the current worktree.
 
 The new branch is created from the configured starting point for the topic branch type, or from the specified base commit/branch if provided.
 
@@ -35,7 +35,7 @@ By default, start fetches from the remote before creating the branch, so its rem
 **--no-fetch**
 : Don't fetch from remote before creating branch. Use this to opt out of the default fetch. Overrides git config setting `gitflow.<type>.start.fetch`.
 
-The linked worktree is created at `.worktrees/<branch-name>`. The command prints its path after creation.
+For branch types that use linked worktrees, the worktree is created at `.worktrees/<branch-name>`. The command prints its path after creation. Release branches do not create linked worktrees.
 
 ## BRANCH NAMING
 
@@ -196,7 +196,8 @@ git flow feature start team-feature
 
 ## NOTES
 
-- The new topic branch is checked out in `.worktrees/<branch-name>/`; the current checkout remains unchanged
+- Non-release topic branches are checked out in `.worktrees/<branch-name>/`; the current checkout remains unchanged
+- Release branches are checked out in the current worktree
 - Branch names should not include the prefix (it's added automatically)
 - Start fetches by default so you begin from the latest changes; use **--no-fetch** (or `gitflow.<type>.start.fetch false`) to opt out
 - Custom topic branch types work exactly like built-in types

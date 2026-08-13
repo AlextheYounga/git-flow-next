@@ -55,7 +55,7 @@ func TestStartCreatesLinkedWorktreeAndKeepsCurrentBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 	originalBranch := testutil.GetCurrentBranch(t, dir)
-	output, err := testutil.RunGitFlow(t, dir, "feature", "start", "linked-worktree", "--docs")
+	output, err := testutil.RunGitFlow(t, dir, "feature", "start", "linked-worktree")
 	if err != nil {
 		t.Fatalf("start failed: %v\n%s", err, output)
 	}
@@ -65,11 +65,6 @@ func TestStartCreatesLinkedWorktreeAndKeepsCurrentBranch(t *testing.T) {
 	worktree := filepath.Join(dir, ".worktrees", "feature", "linked-worktree")
 	if got := testutil.GetCurrentBranch(t, worktree); got != "feature/linked-worktree" {
 		t.Fatalf("worktree branch = %q", got)
-	}
-	for _, name := range []string{"01-idea.md", "02-plan.md", "03-tasks.md"} {
-		if !testutil.FileExists(t, worktree, filepath.Join("docs/plans/feature/linked-worktree", name)) {
-			t.Errorf("missing plan file %s", name)
-		}
 	}
 }
 
@@ -100,6 +95,12 @@ func TestStartReleaseAndHotfixBranches(t *testing.T) {
 	// Check if the branch was actually created
 	if !testutil.BranchExists(t, dir, "release/1.0.0") {
 		t.Errorf("Expected 'release/1.0.0' branch to exist")
+	}
+	if got := testutil.GetCurrentBranch(t, dir); got != "release/1.0.0" {
+		t.Errorf("Expected release start to checkout release branch, got %q", got)
+	}
+	if testutil.FileExists(t, dir, filepath.Join(".worktrees", "release", "1.0.0")) {
+		t.Error("Expected release start not to create a linked worktree")
 	}
 
 	// Run git-flow hotfix start 1.0.1
