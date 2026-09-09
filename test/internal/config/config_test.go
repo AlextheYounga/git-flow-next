@@ -408,6 +408,33 @@ func TestGitFlowAVHRemoteImport(t *testing.T) {
 	assert.Equal(t, "avh-remote", cfg.Remote, "git-flow-avh remote should be imported")
 }
 
+// TestGitFlowAVHCommandConfigImport verifies that ImportGitFlowAVHConfig
+// populates CommandConfig with Layer 2 command-specific settings.
+// Steps:
+// 1. Sets up a test repository with git-flow-avh style config
+// 2. Sets gitflow.release.finish.push=true and gitflow.feature.start.fetch=true
+// 3. Imports git-flow-avh config through a git.Repo handle
+// 4. Verifies both settings are present in CommandConfig
+func TestGitFlowAVHCommandConfigImport(t *testing.T) {
+	t.Parallel()
+	dir := setupTestRepo(t)
+	defer cleanupTestRepo(t, dir)
+
+	setConfig(t, dir, "gitflow.prefix.feature", "feature/")
+	setConfig(t, dir, "gitflow.release.finish.push", "true")
+	setConfig(t, dir, "gitflow.feature.start.fetch", "true")
+
+	cfg, err := config.ImportGitFlowAVHConfig(openRepo(t, dir))
+	if err != nil {
+		t.Fatalf("Failed to import git-flow-avh config: %v", err)
+	}
+
+	assert.Equal(t, "true", cfg.CommandConfig["gitflow.release.finish.push"],
+		"release.finish.push should be loaded into CommandConfig")
+	assert.Equal(t, "true", cfg.CommandConfig["gitflow.feature.start.fetch"],
+		"feature.start.fetch should be loaded into CommandConfig")
+}
+
 // TestLoadConfigPreservesBranchNameCase verifies that the canonical casing of a
 // branch name is preserved and remains case-insensitively resolvable.
 // Steps:
@@ -629,10 +656,140 @@ func TestConfigClearIsolatedToTargetRepo(t *testing.T) {
 	}
 }
 
+// TestParseBranchConfigLinesAutoUpdateYes tests that the autoupdate branch property
+// accepts git-config's "yes" spelling.
+// Steps:
+// 1. Builds raw config lines declaring develop as a base branch with autoupdate=yes
+// 2. Calls config.ParseBranchConfigLines on them
+// 3. Verifies develop's AutoUpdate is true
+func TestParseBranchConfigLinesAutoUpdateYes(t *testing.T) {
+	t.Parallel()
+
+	lines := []string{
+		"gitflow.branch.develop.type base",
+		"gitflow.branch.develop.autoupdate yes",
+	}
+
+	result := config.ParseBranchConfigLines(lines)
+
+	develop, ok := result["develop"]
+	if !ok {
+		t.Fatalf("Expected a develop branch config, got keys %v", keysOf(result))
+	}
+	if !develop.AutoUpdate {
+		t.Error("Expected AutoUpdate to be true for autoupdate=yes")
+	}
+}
+
+// TestParseBranchConfigLinesTagYes tests that the tag branch property accepts
+// git-config's "yes" spelling.
+// Steps:
+// 1. Builds raw config lines declaring release as a topic branch with tag=yes
+// 2. Calls config.ParseBranchConfigLines on them
+// 3. Verifies release's Tag is true
+func TestParseBranchConfigLinesTagYes(t *testing.T) {
+	t.Parallel()
+
+	lines := []string{
+		"gitflow.branch.release.type topic",
+		"gitflow.branch.release.tag yes",
+	}
+
+	result := config.ParseBranchConfigLines(lines)
+
+	release, ok := result["release"]
+	if !ok {
+		t.Fatalf("Expected a release branch config, got keys %v", keysOf(result))
+	}
+	if !release.Tag {
+		t.Error("Expected Tag to be true for tag=yes")
+	}
+}
+
+// TestParseBranchConfigLinesTagOff tests that the tag branch property treats
+// git-config's "off" spelling as false.
+// Steps:
+// 1. Builds raw config lines declaring release as a topic branch with tag=off
+// 2. Calls config.ParseBranchConfigLines on them
+// 3. Verifies release's Tag is false
+func TestParseBranchConfigLinesTagOff(t *testing.T) {
+	t.Parallel()
+
+	lines := []string{
+		"gitflow.branch.release.type topic",
+		"gitflow.branch.release.tag off",
+	}
+
+	result := config.ParseBranchConfigLines(lines)
+
+	release, ok := result["release"]
+	if !ok {
+		t.Fatalf("Expected a release branch config, got keys %v", keysOf(result))
+	}
+	if release.Tag {
+		t.Error("Expected Tag to be false for tag=off")
+	}
+}
+
 func keysOf(m map[string]config.BranchConfig) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
 	}
 	return keys
+}
+
+// TestTrunkBranchReturnsUnparentedBaseBranch tests that TrunkBranch reports the
+// base branch with no parent for the shipped default configuration.
+// Steps:
+// 1. Builds config.DefaultConfig()
+// 2. Calls TrunkBranch()
+// 3. Verifies it returns "main"
+func TestTrunkBranchReturnsUnparentedBaseBranch(t *testing.T) {
+	t.Parallel()
+	if got := config.DefaultConfig().TrunkBranch(); got != "main" {
+		t.Errorf("Expected trunk 'main', got %q", got)
+	}
+}
+
+// TestTrunkBranchTieBreakIsLexicographic tests that TrunkBranch is deterministic
+// when several base branches have no parent, despite Go's randomized map
+// iteration order.
+// Steps:
+// 1. Builds a Config with two unparented base branches, "zulu" and "alpha"
+// 2. Calls TrunkBranch() at least 20 times
+// 3. Verifies every call returns "alpha", the lexicographically smallest name
+func TestTrunkBranchTieBreakIsLexicographic(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{
+		Version: "1.0",
+		Branches: map[string]config.BranchConfig{
+			"zulu":  {Type: string(config.BranchTypeBase)},
+			"alpha": {Type: string(config.BranchTypeBase)},
+		},
+	}
+	for i := 0; i < 20; i++ {
+		if got := cfg.TrunkBranch(); got != "alpha" {
+			t.Fatalf("Iteration %d: expected trunk 'alpha', got %q", i, got)
+		}
+	}
+}
+
+// TestTrunkBranchWithoutTrunkReturnsEmpty tests that TrunkBranch returns an
+// empty string for a configuration whose base branches all have a parent.
+// Steps:
+// 1. Builds a Config whose only base branch has a non-empty Parent
+// 2. Calls TrunkBranch()
+// 3. Verifies it returns ""
+func TestTrunkBranchWithoutTrunkReturnsEmpty(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{
+		Version: "1.0",
+		Branches: map[string]config.BranchConfig{
+			"develop": {Type: string(config.BranchTypeBase), Parent: "main"},
+		},
+	}
+	if got := cfg.TrunkBranch(); got != "" {
+		t.Errorf("Expected empty trunk, got %q", got)
+	}
 }

@@ -80,6 +80,23 @@ Many command options exist only at Layer 2 — they have no Layer 1 equivalent b
 ### Layer 3: Command-Line Flags
 Command-line flags always take the highest precedence and override both configuration layers. Use these for one-off overrides.
 
+### Boolean Values
+
+Every boolean option in this document accepts the full set of git-config(1) boolean spellings — Layer 1 branch properties and Layer 2 command options alike, however each one is annotated (*Type*: boolean, an inline "(boolean)" note, or a description in terms of **true**/**false**):
+
+- **True**: **true**, **yes**, **on**, and any non-zero integer (**1**, **5**, **-1**)
+- **False**: **false**, **no**, **off**, **0**, and an empty value
+
+Matching is case-insensitive, so **Yes**, **ON**, and **True** all work.
+
+An unrecognized value (for example **maybe**) is treated as **false**. This differs from git-config(1) itself, which reports a "bad boolean" error for such a value.
+
+Inverse options such as **no-rebase**, **no-squash**, **notag**, and **ff** are **separate configuration keys**, not falsy spellings of the positive option. Setting `gitflow.feature.finish.rebase = off` does not disable a rebase strategy inherited from Layer 1 — it merely declines to enable one. To disable it, set the inverse key instead:
+
+```bash
+git config gitflow.feature.finish.no-rebase true
+```
+
 ## GLOBAL CONFIGURATION
 
 ### Core Settings
@@ -113,6 +130,26 @@ git config gitflow.path.hooks .githooks
 # Global default for all repositories
 git config --global gitflow.path.hooks .githooks
 ```
+
+**gitflow.worktreePath**
+: Template for the path of a branch's worktree, used by **git-flow-worktree**(1). Supports the variables **{{ repo }}** (the main worktree's directory name), **{{ branch }}** (the full branch name), **{{ branchName }}** (the branch without its topic prefix), and **{{ topicType }}** (the topic branch type, empty for a non-topic branch), in both the spaced (`{{ branch }}`) and unspaced (`{{branch}}`) form. A leading `~` expands to the user's home directory. A relative template resolves against the **main worktree root**, not the current worktree, so the answer does not change when a command runs from inside a linked worktree. The computed path is always absolute, uses the host's path separators, and a branch name containing a slash produces nested directories.
+: *Default*: `../{{ repo }}-worktrees/{{ branch }}`
+
+```bash
+# Sibling directory of the repository (the default)
+git config gitflow.worktreePath '../{{ repo }}-worktrees/{{ branch }}'
+
+# One directory per topic type under a home-rooted tree
+git config gitflow.worktreePath '~/worktrees/{{ topicType }}/{{ branchName }}'
+
+# Global default for all repositories
+git config --global gitflow.worktreePath '~/worktrees/{{ repo }}/{{ branch }}'
+```
+
+### Worktree provenance: state, not settings
+
+**gitflow.worktree.*branch*.managed**
+: Set to `true` when git-flow creates a worktree for *branch*, carried to the new name when the branch is renamed, and cleared when git-flow removes the worktree. This is **repository-local state written by git-flow, not a setting users configure**: it records which worktrees git-flow created so later commands can clean up their own and leave the user's alone. It is excluded from the shared-config set, so it is never copied into a committed `.gitflow`, never reported as configuration drift, and never removed by `git flow config sync`. `gitflow.worktreePath`, being a genuine setting, is unaffected by that exclusion and can be shared with the team.
 
 ## BRANCH CONFIGURATION
 
@@ -160,8 +197,9 @@ Define where the branch type fits in the hierarchy:
 : *Default*: Same as parent
 
 **prefix**
-: Prefix for branch names (topic branches only).
+: Prefix for branch names (topic branches only). The value is a literal string prepended to the short branch name, used exactly as configured. The trailing slash in the defaults is a naming convention, not a requirement: **prefix = feature_** makes `git flow feature start login` create the branch **feature_login**.
 : *Default*: *branchname*/ (e.g., "feature/")
+: *Example*: `git flow config edit topic feature --prefix=feature_`
 
 ### Process Characteristics
 
@@ -182,12 +220,18 @@ Define how the branch type participates in the workflow:
 : *Default*: false
 
 **tag**
-: Branch type produces tags on finish (topic branches only). Setting this to **true** means the branch type's process includes tagging — e.g., releases and hotfixes produce tags as part of their workflow.
+: Branch type produces tags on finish. Setting this to **true** means the branch type's process includes tagging — e.g., releases and hotfixes produce tags as part of their workflow. Only topic branches finish into a parent, so the key has an effect there; git-flow writes it for base branches as well, where it stays **false**.
 : *Default*: false
 
 **tagprefix**
 : Prefix for created tags (topic branches only).
 : *Default*: "" (no prefix)
+
+**worktree**
+: Branch type creates a worktree for new branches by default (topic branches only). With this set, **git flow *type* start** creates the branch in its own worktree instead of checking it out, at the path **gitflow.worktreePath** computes. **--worktree** and **--no-worktree** override it per command.
+: *Default*: false
+
+git-flow always writes **autoUpdate** and **tag** explicitly as **true** or **false**, so a configuration it wrote carries a line for both keys on every branch. **worktree** is written explicitly too, but for **topic branch types only**: a worktree default on a base branch has no effect, because **start** never creates one for a base branch, so writing it would only add noise. An absent key still reads as **false**; the difference is that an explicit local **false** shadows a **true** inherited from an outer config scope, whereas an absent key does not. This applies to any configuration git-flow writes, including **git flow init**.
 
 ## COMMAND OVERRIDES
 
@@ -487,6 +531,11 @@ The finish command supports extensive merge strategy configuration through comma
 : *Type*: boolean
 : *Default*: true
 
+**gitflow.*type*.finish.ff-only**
+: Require that the merge into the parent branch be a fast-forward, aborting the finish when the parent carries any commit the topic branch does not. Within this layer `ff-only` wins over both `no-ff` and `ff`; a command-line `--ff` or `--no-ff` overrides it.
+: *Type*: boolean
+: *Default*: false
+
 ### Remote Fetch Options
 
 **gitflow.*type*.finish.fetch**
@@ -616,6 +665,7 @@ Unlike finish, integrate defaults tagging and fetching **off**:
 
 **gitflow.*branch*.integrate.no-ff**, **gitflow.*branch*.integrate.ff**
 : Force a merge commit for a fast-forward, or allow fast-forward.
+: There is deliberately no `gitflow.*branch*.integrate.ff-only` key: the fast-forward precondition is a finish-only setting, and the key is inert in this namespace.
 
 ### Message and Fetch Options
 
@@ -785,9 +835,70 @@ git flow config add topic feature develop --prefix=feature/
     fetch = true
 ```
 
+## SHARED CONFIGURATION (.gitflow)
+
+git-flow can store its configuration in a committable **.gitflow** file at the repository top level so a whole team shares one workflow. The file uses the same **git-config** INI format and the same **gitflow.*** keys as **.git/config**:
+
+```ini
+[gitflow]
+    version = 1.0
+    initialized = true
+[gitflow "branch.main"]
+    type = base
+[gitflow "branch.develop"]
+    type = base
+    parent = main
+    autoUpdate = true
+[gitflow "branch.feature"]
+    type = topic
+    parent = develop
+    prefix = feature/
+```
+
+git-flow never reads the **.gitflow** file directly during branch operations. Instead it **copies** the shared-managed keys into the clone's local **.git/config**, so every read site — including the commands that read git config directly — sees the shared values, and native git precedence (local > global > system) still applies.
+
+Create and manage **.gitflow** with:
+
+- **git flow init --shared** — author the file and copy it into local config.
+- **git flow config sync** — re-copy **.gitflow** into local config (overwrite + stale-key removal).
+- **git flow config status** — report drift between local config and **.gitflow** (exit **6** on drift).
+- **git flow config** *add|edit|rename|delete* **... --shared** — edit **.gitflow** and re-sync local.
+
+**Upgrading from an older version**: git-flow now writes **tag** on every branch, so a **.gitflow** authored before that change is missing those lines. Once a local write adds them, **git flow config status** reports drift on the **gitflow.branch.*.tag** keys and exits **6**. This resolves itself on the next **git flow config sync**, or on any **--shared** edit or **git flow init --shared**, which rewrites **.gitflow** with the explicit lines.
+
+### Shared-managed key set
+
+A **gitflow.*** key is *shared-managed* — copied between **.gitflow** and local config — unless it is:
+
+- a **gitflow.shared.*** control key (see below),
+- per-branch runtime metadata **gitflow.branch.<branch>.base** (the start point recorded for a started topic branch), or
+- a worktree provenance marker **gitflow.worktree.<branch>.managed** (repository-local state recording which worktrees git-flow created — see **git-flow-worktree**(1)).
+
+**gitflow.version** and **gitflow.initialized** are shared-managed. Keys outside the **gitflow.*** namespace (for example **core.*** or **alias.***) are never copied, even if present in **.gitflow**. Copying preserves multi-value keys (such as **gitflow.<type>.publish.push-option**) and their order.
+
+### Control keys
+
+These keys are read from local/global/system config (not from **.gitflow**) and are never copied:
+
+**gitflow.shared.autoInit**
+: When **true**, a fresh clone activates a present, valid **.gitflow** automatically (non-interactively) instead of prompting. Set it globally to opt in for all your clones.
+
+**gitflow.shared.trustHooks**
+: When **true**, the executable hook/filter path key **gitflow.path.hooks** is copied from **.gitflow** like any other key. When unset, that key is treated as absent from the effective shared set: it is neither copied in nor left behind (a previously-copied value is removed on the next sync), and non-interactive auto-init refuses outright when an untrusted shared hook path is present. This prevents a committed file from silently redirecting hook execution.
+
+### First-run activation
+
+When a repository is otherwise unconfigured (no **gitflow.version** and no valid git-flow/git-flow-avh branch configuration, ignoring **gitflow.shared.*** keys) and a valid **.gitflow** (one that declares **gitflow.version**) is present, the next git-flow command activates it:
+
+- **Interactive terminal** — prompts to initialize from **.gitflow**; declining leaves the repository unconfigured.
+- **gitflow.shared.autoInit=true** — copies automatically with a one-line notice (refusing if an untrusted hook path is present).
+- **Non-interactive, autoInit unset** — prints a hint and leaves the repository unconfigured.
+
+Activation never runs for **git flow init** itself, in a bare repository or outside a work tree, or when the repository is already configured (local config wins). A **.gitflow** that lacks **gitflow.version** is not offered as initialized, and an unparsable **.gitflow** produces a clear error naming the file. Linked worktrees share the common **.git/config** and therefore inherit the copy without a separate activation.
+
 ## SEE ALSO
 
-**git-flow**(1), **git-flow-config**(1), **git-flow-init**(1), **git-config**(1), **gitignore**(5)
+**git-flow**(1), **git-flow-config**(1), **git-flow-init**(1), **git-flow-worktree**(1), **git-config**(1), **gitignore**(5)
 
 ## NOTES
 

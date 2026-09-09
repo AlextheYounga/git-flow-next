@@ -33,9 +33,21 @@ func RegisterTopicBranchCommands() {
 
 	// Get topic branch types from configuration
 	topicBranchTypes := []string{}
+	seen := map[string]bool{}
 	for branchName, branchConfig := range cfg.Branches {
 		if branchConfig.Type == string(config.BranchTypeTopic) {
 			topicBranchTypes = append(topicBranchTypes, branchName)
+			seen[branchName] = true
+		}
+	}
+
+	// Fold in topic types declared only in a present-but-not-yet-activated
+	// .gitflow, so a custom type defined in the shared file has a working command
+	// on a fresh clone before first-run activation copies it into local config.
+	for _, sharedType := range config.SharedTopicTypes(repo) {
+		if !seen[sharedType] {
+			topicBranchTypes = append(topicBranchTypes, sharedType)
+			seen[sharedType] = true
 		}
 	}
 
@@ -75,27 +87,22 @@ func registerBranchCommand(branchType string) {
 		},
 	}
 
+	// The three worktree flags of 'start' resolve against one shared intent, so
+	// the last of them on the command line wins. It has to exist before the
+	// command literal, which reads it in Run.
+	startWorktree := &startWorktreeIntent{}
+
 	// Add start subcommand
 	startCmd := &cobra.Command{
 		Use:     "start [name] [base]",
 		Short:   fmt.Sprintf("Start a new %s branch", branchType),
 		Long:    fmt.Sprintf("Start a new %s branch from the appropriate base branch or specified base", branchType),
-		Example: fmt.Sprintf("  git flow %s start my-new-feature\n  git flow %s start emergency-fix abc123def", branchType, branchType),
+		Example: fmt.Sprintf("  git flow %s start my-new-feature\n  git flow %s start emergency-fix abc123def\n  git flow %s start my-new-feature --worktree", branchType, branchType, branchType),
 		Args:    cobra.RangeArgs(0, 2),
 		Run: func(cmd *cobra.Command, args []string) {
 			// Get fetch flag values
 			fetch, _ := cmd.Flags().GetBool("fetch")
 			noFetch, _ := cmd.Flags().GetBool("no-fetch")
-
-			// Pass nil if no flags are set, otherwise create an appropriate bool pointer
-			var shouldFetch *bool
-			if fetch {
-				t := true
-				shouldFetch = &t
-			} else if noFetch {
-				f := false
-				shouldFetch = &f
-			}
 
 			// Get name argument if provided; when omitted, the version filter
 			// may supply it (see start()).
@@ -110,15 +117,24 @@ func registerBranchCommand(branchType string) {
 				base = args[1]
 			}
 
-			// Call the generic start command with the branch type, name, base, and fetch flags
-			StartCommand(branchType, name, base, shouldFetch)
+			opts := StartOptions{
+				ShouldFetch: getBoolFlag(fetch, noFetch),
+				// Deliberately NOT getBoolFlag: --worktree, --no-worktree and
+				// --worktree-path resolve by command-line order, whichever comes
+				// last (see startWorktreeIntent). With none of them given the
+				// intent stays nil, leaving the branch type's default in force.
+				Worktree:     startWorktree.create,
+				WorktreePath: startWorktree.path,
+			}
+			opts.NoCD, _ = cmd.Flags().GetBool("no-cd")
+			opts.Quiet, _ = cmd.Flags().GetBool("quiet")
+
+			// Call the generic start command with the branch type, name, base and options
+			StartCommand(branchType, name, base, opts)
 		},
 	}
 
-	// Add fetch-related flags
-	startCmd.Flags().Bool("fetch", false, "Fetch from remote before creating branch")
-	startCmd.Flags().Bool("no-fetch", false, "Don't fetch from remote before creating branch")
-
+	addStartFlags(startCmd, startWorktree)
 	branchCmd.AddCommand(startCmd)
 
 	// Add finish subcommand
@@ -178,6 +194,12 @@ func registerBranchCommand(branchType string) {
 			noPreserveMerges, _ := cmd.Flags().GetBool("no-preserve-merges")
 			noFF, _ := cmd.Flags().GetBool("no-ff")
 			ff, _ := cmd.Flags().GetBool("ff")
+			ffOnly, _ := cmd.Flags().GetBool("ff-only")
+			ffMode, ffErr := ffModeFromFlags(ffOnly, noFF, ff)
+			if ffErr != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", ffErr)
+				os.Exit(int(errors.ExitCodeInvalidInput))
+			}
 			squash, _ := cmd.Flags().GetBool("squash")
 			noSquash, _ := cmd.Flags().GetBool("no-squash")
 			squashMessage, _ := cmd.Flags().GetString("squash-message")
@@ -252,15 +274,20 @@ func registerBranchCommand(branchType string) {
 			mergeOptions := &config.MergeStrategyOptions{
 				Rebase:         getBoolFlag(rebase, noRebase),
 				PreserveMerges: getBoolFlag(preserveMerges, noPreserveMerges),
-				NoFF:           getBoolFlag(noFF, ff),
+				FF:             ffMode,
 				Squash:         getBoolFlag(squash, noSquash),
 				SquashMessage:  getStringPtr(squashMessage),
 				MergeMessage:   getStringPtr(mergeMessage),
 				UpdateMessage:  getStringPtr(updateMessage),
 			}
 
+			// Get worktree cleanup flags (#175)
+			keepWorktree, _ := cmd.Flags().GetBool("keep-worktree")
+			forceWorktree, _ := cmd.Flags().GetBool("force-worktree")
+			worktreeOpts := WorktreeCleanupOptions{Keep: keepWorktree, Force: forceWorktree}
+
 			// Call the generic finish command with the branch type and name
-			FinishCommand(branchType, name, continueOp, abortOp, force, tagOptions, retentionOptions, mergeOptions, getBoolFlag(fetch, noFetch), getSingleBoolPtr(noVerify), getBoolFlag(push, noPush), getBoolFlag(pushtag, noPushtag))
+			FinishCommand(branchType, name, continueOp, abortOp, force, tagOptions, retentionOptions, mergeOptions, getBoolFlag(fetch, noFetch), getSingleBoolPtr(noVerify), getBoolFlag(push, noPush), getBoolFlag(pushtag, noPushtag), worktreeOpts)
 		},
 	}
 
@@ -272,13 +299,24 @@ func registerBranchCommand(branchType string) {
 		Use:     "list",
 		Short:   fmt.Sprintf("List all %s branches", branchType),
 		Long:    fmt.Sprintf("List all %s branches in the repository", branchType),
-		Example: fmt.Sprintf("  git flow %s list", branchType),
+		Example: fmt.Sprintf("  git flow %s list\n  git flow %s list --worktrees", branchType, branchType),
 		Args:    cobra.NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
+			showWorktrees, _ := cmd.Flags().GetBool("worktrees")
 			// Call the generic list command with the branch type
-			ListCommand(branchType)
+			ListCommand(branchType, showWorktrees)
 		},
 	}
+	// Registered here, the one place every topic branch type is built, so custom
+	// types get the flag along with the built-in ones. Plural and with no
+	// shorthand: it selects a column about many worktrees, unlike the singular
+	// --worktree elsewhere, which requests an action on one.
+	//
+	// Layer 3 only, deliberately: there is no gitflow.<type>.list.worktrees. The
+	// flag selects a presentation column for one invocation rather than settling
+	// how a command executes, so it carries no persistent-preference meaning — the
+	// same reason --quiet on start, checkout and worktree add has no key either.
+	listCmd.Flags().Bool("worktrees", false, "Show each branch's worktree path, changed entries and provenance")
 	branchCmd.AddCommand(listCmd)
 
 	// Add update subcommand
@@ -316,8 +354,10 @@ func registerBranchCommand(branchType string) {
 			noRemote, _ := cmd.Flags().GetBool("no-remote")
 			fetch, _ := cmd.Flags().GetBool("fetch")
 			noFetch, _ := cmd.Flags().GetBool("no-fetch")
+			keepWorktree, _ := cmd.Flags().GetBool("keep-worktree")
+			forceWorktree, _ := cmd.Flags().GetBool("force-worktree")
 
-			DeleteCommand(branchType, args[0], getBoolFlag(force, noForce), getBoolFlag(remote, noRemote), getBoolFlag(fetch, noFetch))
+			DeleteCommand(branchType, args[0], getBoolFlag(force, noForce), getBoolFlag(remote, noRemote), getBoolFlag(fetch, noFetch), WorktreeCleanupOptions{Keep: keepWorktree, Force: forceWorktree})
 			return nil
 		},
 	}
@@ -329,6 +369,7 @@ func registerBranchCommand(branchType string) {
 	deleteCmd.Flags().Bool("no-remote", false, "Don't delete the remote tracking branch")
 	deleteCmd.Flags().Bool("fetch", false, "Fetch from remote before deleting")
 	deleteCmd.Flags().Bool("no-fetch", false, "Don't fetch from remote before deleting")
+	addWorktreeCleanupFlags(deleteCmd)
 
 	branchCmd.AddCommand(deleteCmd)
 
@@ -359,14 +400,23 @@ func registerBranchCommand(branchType string) {
 			if len(args) > 0 {
 				nameOrPrefix = args[0]
 			}
-			showCommands, _ := cmd.Flags().GetBool("showcommands")
-			CheckoutCommand(branchType, nameOrPrefix, showCommands)
+			opts := CheckoutOptions{}
+			opts.Worktree, _ = cmd.Flags().GetBool("worktree")
+			opts.NoCD, _ = cmd.Flags().GetBool("no-cd")
+			opts.Force, _ = cmd.Flags().GetBool("force")
+			opts.Quiet, _ = cmd.Flags().GetBool("quiet")
+			opts.ShowCommands, _ = cmd.Flags().GetBool("showcommands")
+			CheckoutCommand(branchType, nameOrPrefix, opts)
 			return nil
 		},
 	}
 
 	// Add flags
 	checkoutCmd.Flags().Bool("showcommands", false, "Show git commands while executing them")
+	checkoutCmd.Flags().BoolP("worktree", "w", false, "Create the branch's worktree if it does not exist, then navigate to it")
+	checkoutCmd.Flags().Bool("no-cd", false, "Do not write a navigation destination for the calling shell")
+	checkoutCmd.Flags().Bool("force", false, "Remove a plain directory in the way of a new worktree (with --worktree)")
+	checkoutCmd.Flags().BoolP("quiet", "q", false, "Do not print the shell-init tip")
 
 	branchCmd.AddCommand(checkoutCmd)
 
@@ -432,6 +482,28 @@ func addUpdateFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("rebase", false, "Force rebase strategy instead of the configured strategy")
 }
 
+// addStartFlags adds the start command's fetch and worktree flags. It mirrors
+// addFinishFlags/addUpdateFlags so the registration lives in one place.
+//
+// -w and -q are free on start: the command declares no shorthands of its own and
+// the root command's only persistent shorthand is -v. The path flag is named
+// --worktree-path rather than 'worktree add's --path, because 'start' already
+// takes a branch name and a base and a bare --path would read as either.
+//
+// The three worktree flags are registered by addStartWorktreeFlags against the
+// caller's intent, because they resolve by command-line order rather than by the
+// house "positive flag wins" rule.
+func addStartFlags(cmd *cobra.Command, worktree *startWorktreeIntent) {
+	// Fetch Flags
+	cmd.Flags().Bool("fetch", false, "Fetch from remote before creating branch")
+	cmd.Flags().Bool("no-fetch", false, "Don't fetch from remote before creating branch")
+
+	// Worktree Flags
+	addStartWorktreeFlags(cmd, worktree)
+	cmd.Flags().Bool("no-cd", false, "Do not write a navigation destination for the calling shell")
+	cmd.Flags().BoolP("quiet", "q", false, "Do not print the shell-init tip")
+}
+
 // addFinishFlags adds common finish flags to the given Cobra command
 func addFinishFlags(cmd *cobra.Command) {
 	// Operation Control Flags
@@ -466,6 +538,7 @@ func addFinishFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("no-preserve-merges", false, "Flatten merges during rebase")
 	cmd.Flags().Bool("no-ff", false, "Create merge commit even for fast-forward")
 	cmd.Flags().Bool("ff", false, "Allow fast-forward merge when possible")
+	cmd.Flags().Bool("ff-only", false, "Require a fast-forward merge; fail if the parent has moved")
 	cmd.Flags().BoolP("squash", "S", false, "Squash all commits into single commit")
 	cmd.Flags().Bool("no-squash", false, "Keep individual commits (don't squash)")
 	cmd.Flags().String("squash-message", "", "Custom commit message for squash merge")
@@ -484,6 +557,55 @@ func addFinishFlags(cmd *cobra.Command) {
 
 	// Hook Control Flags
 	cmd.Flags().Bool("no-verify", false, "Bypass pre-commit and commit-msg hooks during merge and commit operations")
+
+	// Worktree Cleanup Flags (#175)
+	addWorktreeCleanupFlags(cmd)
+}
+
+// ffModeFromFlags collapses the --ff-only / --no-ff / --ff trio into the
+// tri-state fast-forward option shared by both finish surfaces. The three flags
+// are spellings of one setting, so pairing --ff-only with either of the others
+// is a usage error naming both offending options. The pre-existing --ff --no-ff
+// pairing keeps its long-standing meaning (no-ff wins) and is not rejected.
+// A nil mode means the user specified nothing, leaving config to decide.
+//
+// The conflict is reported here rather than through cobra's
+// MarkFlagsMutuallyExclusive because cobra errors exit 1 via main.go, while a
+// git-flow usage error must exit ExitCodeInvalidInput (2).
+func ffModeFromFlags(ffOnly bool, noFF bool, ff bool) (*config.FastForwardMode, error) {
+	if ffOnly && noFF {
+		return nil, &errors.InvalidInputError{Message: "cannot combine --ff-only with --no-ff: they are conflicting values of the same fast-forward setting"}
+	}
+	if ffOnly && ff {
+		return nil, &errors.InvalidInputError{Message: "cannot combine --ff-only with --ff: they are conflicting values of the same fast-forward setting"}
+	}
+
+	var mode config.FastForwardMode
+	switch {
+	case ffOnly:
+		mode = config.FFModeFFOnly
+	case noFF:
+		mode = config.FFModeNoFF
+	case ff:
+		mode = config.FFModeFF
+	default:
+		return nil, nil
+	}
+	return &mode, nil
+}
+
+// ffModeFromNoFFSelection maps the two-valued --no-ff/--ff selection of surfaces
+// that do not offer --ff-only onto the tri-state. It can never yield
+// FFModeFFOnly.
+func ffModeFromNoFFSelection(noFF *bool) *config.FastForwardMode {
+	if noFF == nil {
+		return nil
+	}
+	mode := config.FFModeFF
+	if *noFF {
+		mode = config.FFModeNoFF
+	}
+	return &mode
 }
 
 // getBoolFlag converts two opposite boolean flags into a single *bool value

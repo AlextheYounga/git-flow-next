@@ -50,6 +50,34 @@ func (e *EmptyBranchNameError) ExitCode() ExitCode {
 	return ExitCodeInvalidInput
 }
 
+// InvalidInputError indicates invalid user input with a custom message. It is a
+// typed error so callers get ExitCodeInvalidInput (2) instead of the default
+// git-error code.
+type InvalidInputError struct {
+	Message string
+}
+
+func (e *InvalidInputError) Error() string {
+	return e.Message
+}
+
+func (e *InvalidInputError) ExitCode() ExitCode {
+	return ExitCodeInvalidInput
+}
+
+// SharedConfigDriftError indicates that local git-flow config has drifted from
+// the committed .gitflow file. It carries the drift exit code (validation error)
+// so `config status` can signal drift distinctly from "not initialized".
+type SharedConfigDriftError struct{}
+
+func (e *SharedConfigDriftError) Error() string {
+	return "local git-flow configuration is out of sync with .gitflow (run 'git flow config sync')"
+}
+
+func (e *SharedConfigDriftError) ExitCode() ExitCode {
+	return ExitCodeValidationError
+}
+
 // InvalidBranchTypeError indicates an unknown branch type
 type InvalidBranchTypeError struct {
 	BranchType string
@@ -462,6 +490,30 @@ func (e *BaseBranchNotInSyncError) ExitCode() ExitCode {
 	return ExitCodeValidationError
 }
 
+// NotFastForwardableError indicates the --ff-only precondition failed: the parent
+// (merge-target) branch carries at least one commit the topic branch does not, so
+// what would land on the parent is a merge result rather than the tested topic
+// tip. It is deliberately stricter than `git merge --ff-only`, which reports
+// success when the parent is merely ahead of the topic. The message must not be
+// prefixed with "Error: " — the finish command adds that.
+type NotFastForwardableError struct {
+	Parent string
+	Topic  string
+}
+
+func (e *NotFastForwardableError) Error() string {
+	return fmt.Sprintf(`cannot fast-forward '%s' to '%s'
+
+'%s' has commits that are not in '%s'.
+--ff-only requires that what lands on '%s' is exactly the tested branch tip.
+Integrate '%s' into '%s' and re-test, then finish again.`,
+		e.Parent, e.Topic, e.Parent, e.Topic, e.Parent, e.Parent, e.Topic)
+}
+
+func (e *NotFastForwardableError) ExitCode() ExitCode {
+	return ExitCodeValidationError
+}
+
 // RemoteNotConfiguredError indicates a required remote is not configured
 type RemoteNotConfiguredError struct {
 	Remote    string
@@ -551,6 +603,211 @@ func (e *AlreadyInitializedError) Error() string {
 }
 
 func (e *AlreadyInitializedError) ExitCode() ExitCode {
+	return ExitCodeValidationError
+}
+
+// RepositoryCreationDeclinedError indicates the user answered no to the prompt
+// offering to create a git repository. Nothing failed here — the user declined —
+// so the message is printed verbatim instead of being wrapped in GitError's
+// "failed to <operation>" phrasing. The exit code matches the non-interactive
+// "not a git repository" path so callers see one code for "no repository to
+// work in", however that conclusion was reached.
+type RepositoryCreationDeclinedError struct{}
+
+func (e *RepositoryCreationDeclinedError) Error() string {
+	return "no git repository. Run 'git init' first, or re-run with --init"
+}
+
+func (e *RepositoryCreationDeclinedError) ExitCode() ExitCode {
+	return ExitCodeGitError
+}
+
+// WorktreeExistsError indicates a worktree for the branch already exists. It
+// mirrors BranchExistsError's "this already exists" exit code.
+type WorktreeExistsError struct {
+	Branch string
+	Path   string
+}
+
+func (e *WorktreeExistsError) Error() string {
+	return fmt.Sprintf("a worktree for branch '%s' already exists at %s", e.Branch, e.Path)
+}
+
+func (e *WorktreeExistsError) ExitCode() ExitCode {
+	return ExitCodeBranchExists
+}
+
+// WorktreePathOccupiedError indicates the target path exists but is not a
+// worktree, so creating one there would collide with unrelated content. The
+// occupant is either a file or a directory with content in it; an existing empty
+// directory is accepted as a target and never reaches this error.
+type WorktreePathOccupiedError struct {
+	Path string
+}
+
+func (e *WorktreePathOccupiedError) Error() string {
+	// Phrased without naming a flag: the callers spell the override differently
+	// ('worktree add --path', 'start --worktree-path'), so naming one of them
+	// would misdirect the users of the other.
+	return fmt.Sprintf("path %s already exists and is not empty; move it aside or choose another location", e.Path)
+}
+
+func (e *WorktreePathOccupiedError) ExitCode() ExitCode {
+	return ExitCodeValidationError
+}
+
+// BranchCheckedOutElsewhereError indicates the branch is already checked out in
+// another worktree. Git allows a branch in only one worktree at a time.
+type BranchCheckedOutElsewhereError struct {
+	Branch string
+	Path   string
+}
+
+func (e *BranchCheckedOutElsewhereError) Error() string {
+	return fmt.Sprintf("branch '%s' is already checked out at %s; a branch cannot be checked out in two worktrees", e.Branch, e.Path)
+}
+
+func (e *BranchCheckedOutElsewhereError) ExitCode() ExitCode {
+	return ExitCodeValidationError
+}
+
+// WorktreeNotFoundError indicates no worktree holds the given branch.
+type WorktreeNotFoundError struct {
+	Branch string
+}
+
+func (e *WorktreeNotFoundError) Error() string {
+	return fmt.Sprintf("there is no worktree for branch '%s'", e.Branch)
+}
+
+func (e *WorktreeNotFoundError) ExitCode() ExitCode {
+	return ExitCodeBranchNotFound
+}
+
+// MainWorktreeError indicates an operation was aimed at the main worktree, which
+// git-flow never removes or detaches.
+type MainWorktreeError struct {
+	Operation string
+	Path      string
+}
+
+func (e *MainWorktreeError) Error() string {
+	return fmt.Sprintf("refusing to %s the main worktree at %s: git-flow never removes or detaches the main worktree", e.Operation, e.Path)
+}
+
+func (e *MainWorktreeError) ExitCode() ExitCode {
+	return ExitCodeValidationError
+}
+
+// WorktreeDirtyError indicates a worktree has uncommitted or untracked changes
+// that removal would discard.
+type WorktreeDirtyError struct {
+	Branch string
+	Path   string
+	// Flag names the CLI flag that overrides the refusal. Empty means
+	// '--force', the wording 'worktree remove' has always used; finish and
+	// delete set it to '--force-worktree' so the message names the flag that
+	// actually exists on those commands (their own --force means something
+	// else: force-finish / force-delete an unmerged branch).
+	Flag string
+}
+
+func (e *WorktreeDirtyError) Error() string {
+	flag := e.Flag
+	if flag == "" {
+		flag = "--force"
+	}
+	return fmt.Sprintf("worktree for branch '%s' at %s has uncommitted or untracked changes; commit them or pass %s to discard them", e.Branch, e.Path, flag)
+}
+
+func (e *WorktreeDirtyError) ExitCode() ExitCode {
+	return ExitCodeValidationError
+}
+
+// WorktreeOperationInProgressError indicates a worktree cannot be freed because
+// it has a merge, rebase, bisect, cherry-pick, or revert underway. Removing it would discard that
+// operation's state along with everything else --force already covers, and
+// detaching is refused unconditionally: it would abandon the operation with no
+// way back to it, and detaching is supposed to need no force at all since it
+// otherwise changes no files.
+type WorktreeOperationInProgressError struct {
+	Branch    string
+	Path      string
+	Operation string // "merge", "rebase", or "bisect"
+}
+
+func (e *WorktreeOperationInProgressError) Error() string {
+	return fmt.Sprintf("worktree for branch '%s' at %s has a %s in progress; resolve or abort it there before finishing or deleting the branch", e.Branch, e.Path, e.Operation)
+}
+
+func (e *WorktreeOperationInProgressError) ExitCode() ExitCode {
+	return ExitCodeValidationError
+}
+
+// RebaseWorktreeError indicates finish was asked to rebase a topic branch that
+// has its own separate linked worktree. The branch stays checked out there
+// throughout a redirected finish (#175), by design — checking it out a
+// second time to rebase it would fail outright, and a conflict there cannot
+// currently be continued or aborted correctly (the rebase's conflict state,
+// the merge, rebase, and Merge/rebase/bisect markers all live in a different
+// worktree than the one finish's --continue/--abort would resolve them from).
+// Merge and squash both redirect around the topic worktree without ever
+// needing to check it out again, so neither hits this; --ff-only skips the
+// rebase call entirely and is exempt for the same reason.
+type RebaseWorktreeError struct {
+	Branch string
+	Path   string
+}
+
+func (e *RebaseWorktreeError) Error() string {
+	return fmt.Sprintf("cannot finish '%s' with the rebase strategy: it has its own worktree at %s; use --merge or --squash instead, or remove that worktree first ('git flow worktree remove %s')", e.Branch, e.Path, e.Branch)
+}
+
+func (e *RebaseWorktreeError) ExitCode() ExitCode {
+	return ExitCodeValidationError
+}
+
+// ChildBranchWorktreeError indicates finish was asked to auto-update a child
+// base branch that has its own separate linked worktree, one that does not
+// match the worktree finish is actually operating from. redirectPreferring
+// ParentWorktree guarantees the topic's own parent is always safe to check
+// out on the operating repo — it specifically prefers the parent's own
+// worktree as the redirect target — but a child base branch is a different
+// branch, and nothing steers the redirect toward wherever IT happens to
+// live. Checking it out on the operating repo would fail outright, and
+// unlike the topic-worktree checks this runs after the merge (and any tag)
+// are already done, which is what makes refusing before any of that starts
+// worth doing instead of discovering the failure partway through.
+type ChildBranchWorktreeError struct {
+	Branch string // the child base branch
+	Path   string // its worktree
+}
+
+func (e *ChildBranchWorktreeError) Error() string {
+	return fmt.Sprintf("cannot finish: child base branch '%s' has its own worktree at %s, which this finish cannot check out; remove or detach that worktree first ('git flow worktree remove %s')", e.Branch, e.Path, e.Branch)
+}
+
+func (e *ChildBranchWorktreeError) ExitCode() ExitCode {
+	return ExitCodeValidationError
+}
+
+// RemovalRefusedError indicates a forced removal was asked to remove something
+// it must not: forcing exists to clear a stale directory out of the way, and
+// every other occupant of the target path is either somebody's data or
+// somebody's repository.
+//
+// Reason is the second half of the message rather than a code, so the three
+// refusals read as one family in the terminal.
+type RemovalRefusedError struct {
+	Path   string
+	Reason string
+}
+
+func (e *RemovalRefusedError) Error() string {
+	return fmt.Sprintf("refusing to remove %s: %s", e.Path, e.Reason)
+}
+
+func (e *RemovalRefusedError) ExitCode() ExitCode {
 	return ExitCodeValidationError
 }
 

@@ -180,6 +180,7 @@ Layer 2 controls *how commands execute* (operational knobs). Not all options hav
 | `init.go` | Initialize git-flow |
 | `config.go` | Manage configuration |
 | `overview.go` | Show git-flow status |
+| `worktree.go` | Manage worktrees by branch name (add/remove/list/prune/path) |
 | `version.go` | Display version |
 | `shorthand.go` | Quick commands (work on current branch) |
 
@@ -208,7 +209,9 @@ git flow feature finish my-feature --rebase
    → Update branches with autoUpdate=true
    → On conflict: save state (including current child), exit
 5. STATE: DELETE_BRANCH
+   → Checkout the landing branch (last auto-update child of the parent, else the parent)
    → Delete local/remote (unless --keep)
+   → Report the branch you are left on
 ```
 
 ### Continue After Conflict
@@ -233,6 +236,7 @@ gitflow.branch.<name>.upstreamStrategy    = "merge|rebase|squash"
 gitflow.branch.<name>.downstreamStrategy  = "merge|rebase"
 gitflow.branch.<name>.tag                 = "true|false"
 gitflow.branch.<name>.autoUpdate          = "true|false"
+gitflow.branch.<name>.worktree            = "true|false"  # topic types only
 
 gitflow.<type>.start.fetch                = "true|false"
 gitflow.<type>.finish.keep                = "true|false"

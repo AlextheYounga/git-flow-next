@@ -11,10 +11,159 @@ Two skills automate this process:
   and creates the version bump commit (steps 1–4 below).
 - **`/full-release`** — runs the entire process end-to-end: `/release`
   prep, push + tag (after confirmation), CI verification, Homebrew tap
-  update, WinGet manifest submission, and website sync (all steps below).
+  update, WinGet verification, website sync, and a Discussions
+  announcement (all steps below).
 
 The manual steps are documented here as the source of truth; the skills
 follow this document.
+
+## Windows Code Signing
+
+Windows executables are Authenticode-signed with Azure Artifact Signing
+during the release run, before the archives are created. This is a one-time
+setup; it needs no attention during a normal release.
+
+Signing runs in the `release-signing` GitHub environment, which holds:
+
+| Kind | Name | Value |
+| --- | --- | --- |
+| Secret | `AZURE_CLIENT_ID` | Entra app registration (client) ID |
+| Secret | `AZURE_TENANT_ID` | Entra tenant ID |
+| Secret | `AZURE_SUBSCRIPTION_ID` | Azure subscription ID |
+| Variable | `AZURE_CODESIGN_ENDPOINT` | `https://weu.codesigning.azure.net/` |
+| Variable | `AZURE_CODESIGN_ACCOUNT_NAME` | `Trusted` |
+| Variable | `AZURE_CODESIGN_CERTIFICATE_PROFILE` | `TowerCertificate` |
+
+Authentication uses GitHub Actions OIDC — there is no client secret to
+rotate. The Entra app needs a federated credential for this subject:
+
+```text
+repo:gittower/git-flow-next:environment:release-signing
+```
+
+and the `Artifact Signing Certificate Profile Signer` role on the
+certificate profile.
+
+> The RFC3161 timestamp URL in the workflow is intentionally `http`. The
+> service rejects `https` with `SignTool Error: Invalid Timestamp URL`.
+
+### Verifying the signing setup
+
+The Azure-side pieces — OIDC federation, the signer role, and the
+account/profile/endpoint values — cannot be checked from the repository. Run
+the workflow manually to exercise them without cutting a release:
+
+```bash
+gh workflow run release.yml --ref main
+```
+
+A `workflow_dispatch` run builds, signs and verifies, then stops: the
+release job only runs on a tag push. A green run confirms the whole
+credential path at once. If it fails, the `Verify Azure authentication` step
+separates a federation problem from a missing role assignment.
+
+## WinGet Publishing
+
+Every stable tag opens a WinGet manifest PR automatically. The `winget`
+job in `.github/workflows/release.yml` runs after the GitHub release is
+published and submits the new version to `microsoft/winget-pkgs`. The job
+downloads a pinned [komac](https://github.com/russellbanks/Komac)
+release, verifies its SHA-256, and runs it directly — komac downloads the
+release archives, derives their SHA-256 hashes, and writes the manifest.
+Nothing is submitted by hand.
+
+Only stable tags submit. The job is gated on the `is_preview` output of
+the `release` job, so tags carrying a dotted preview suffix — `-alpha.`,
+`-beta.` or `-rc.`, the forms [Preview Releases](#preview-releases)
+prescribes — never reach WinGet; the community repo is for stable
+versions only. A `workflow_dispatch` dry run skips the `release` job,
+which propagates the skip here, so dispatch runs never submit either.
+
+The PR is pushed to a branch on the `gittower/winget-pkgs` fork and
+opened against `microsoft/winget-pkgs`. Microsoft's validation bots run
+automatically and normally auto-merge within a few hours, so no manual
+merge is needed. **The bot merge is not a release gate** — the release
+is already published and complete by the time the job runs.
+
+This pipeline depends on two things that cannot be verified from the
+repository contents, which is why they are recorded here:
+
+| Kind | Name | Purpose |
+| --- | --- | --- |
+| Secret | `WINGET_TOKEN` | Repository secret. `gittower-bot`'s **classic** PAT with the `public_repo` scope. It belongs to that machine account rather than a maintainer so the scope, which grants write to every public repository its owner can push to, reaches only `gittower/winget-pkgs` |
+| Fork | `gittower/winget-pkgs` | The `KOMAC_FORK_OWNER: gittower` target komac pushes its branch to |
+
+The token has to be a classic PAT specifically. Fine-grained PATs and
+GitHub App installation tokens cannot act outside their resource owner
+or installation, and komac needs to do both halves of the job: push to
+our fork *and* open a PR against Microsoft's repository. A fine-grained
+token looks correct in the secret list and fails only at PR time.
+
+The Windows archives are selected by the `INSTALLERS_REGEX` job variable,
+`windows-(386|amd64|arm64)\.zip$`, and komac infers each installer's
+architecture from its filename.
+
+Selecting an archive is not sufficient to publish its architecture.
+`komac update` reads the latest published manifest and maps the supplied
+URLs onto the installer entries that manifest already has, discarding
+any URL whose architecture is not among them — silently, exiting 0 with
+nothing in the log. An architecture that has never been published
+therefore cannot be introduced by the automation, no matter what the
+regex matches or what `--urls` is given.
+
+Read this before adding a fourth Windows target. Shipping the archive
+and widening the regex accomplishes nothing on its own; the installer
+also has to be added to the currently published manifest once, by hand,
+in a one-off PR against `microsoft/winget-pkgs`. Every later release
+then inherits it. This is how arm64 was added — see
+[#159](https://github.com/gittower/git-flow-next/issues/159), which the
+release automation could not deliver by itself.
+
+Nothing third-party is installed at run time. komac is pinned by version
+and SHA-256 in the job's `env` block, and the digest is verified before
+the archive is extracted, so a replaced tarball never reaches execution.
+The digest is recorded by us rather than read from the release's own
+`SHA256SUMS`, which would verify the tarball against whoever could have
+replaced it.
+
+To bump komac, edit `KOMAC_VERSION` and `KOMAC_SHA256` **together**. Take
+the digest from the release's `SHA256SUMS`, or by hashing the downloaded
+tarball, and review it in the PR diff. A version bump without a matching
+digest bump fails the verify step — that is the point of the pin, not an
+inconvenience.
+
+komac's version-deletion path is not implemented at all. The action this
+job replaced could submit **removal** PRs for older versions when
+`max-versions-to-keep` was non-zero; it was always left at `0`, so that
+path never ran. Reintroducing deletion in a job that holds a push
+credential is a deliberate non-goal.
+
+When the job fails, fix the cause and re-run that job on its own. Do not
+use `gh run rerun --failed`: `continue-on-error` leaves the run's
+conclusion `success`, so from the run's point of view no job failed.
+Look the job id up on the run and re-run it directly:
+
+```bash
+gh run view <run-id> --json jobs --jq \
+  '.jobs[] | select(.name == "Submit WinGet manifest") | .databaseId'
+gh run rerun --job <job-id>
+```
+
+Do not run komac by hand. The job is terminal and `continue-on-error`,
+so a failed submission never breaks the release — the published release,
+its artifacts, checksums and tag are all intact, and the only casualty
+is the manifest PR. It is also capped at 15 minutes, because
+`continue-on-error` bounds a failure but not a hang: the run stays in
+progress until the job returns, and step 6 of the release process waits
+on the run. The cap turns a stall into the same visible, non-blocking
+failure as any other submission error.
+
+One failure mode used to leave a green build with no WinGet PR: if `zip`
+were unavailable on the runner, `scripts/package.sh` falls back to
+`.tar.gz` archives, the regex matches nothing, and komac has no
+installers to hash. It is not reachable on `ubuntu-latest`, where `zip`
+is preinstalled, but the job now fails with a message naming the regex
+and the tag rather than reaching komac with an empty installer list.
 
 ## Version Locations
 
@@ -113,16 +262,39 @@ git push origin vX.Y.Z
 The `.github/workflows/release.yml` workflow automatically:
 
 1. Builds binaries for all platforms (darwin, linux, windows)
-2. Extracts release notes for the tagged version from CHANGELOG.md
-3. Creates GitHub release with artifacts
-4. Generates checksums
-5. Marks as prerelease if tag contains `-alpha`, `-beta`, or `-rc`
+2. Signs the Windows executables with Azure Artifact Signing
+3. Verifies every Windows signature — a bad signature fails the run before
+   anything is published
+4. Creates the archives, so each one contains the signed executable
+5. Generates checksums from the final archives
+6. Extracts release notes for the tagged version from CHANGELOG.md
+7. Creates GitHub release with artifacts
+8. Marks as prerelease if tag contains `-alpha`, `-beta`, or `-rc`
+9. Submits the WinGet manifest on stable tags — see
+   [WinGet Publishing](#winget-publishing)
+
+The release is published with the `gh` CLI, so no third-party action runs
+in the job holding `contents: write`. Re-running the workflow on a tag
+whose release already exists updates that release in place — notes,
+prerelease flag and artifacts — instead of failing on the existing
+release, which is what keeps `gh run rerun` on an already-published tag
+safe. An asset pattern matching nothing at all fails the step rather than
+publishing a release with a whole class of artifact missing; it is a
+pattern-level check, so it does not catch one absent archive among
+several the same pattern still matches.
 
 Verify the release after the run completes:
 
 ```bash
 gh run watch
 gh release view vX.Y.Z
+```
+
+Confirm a published Windows binary is signed by extracting one and checking
+it on Windows:
+
+```powershell
+Get-AuthenticodeSignature .\git-flow.exe
 ```
 
 ### 7. Stamp the Milestone
@@ -154,6 +326,14 @@ maintainers can list a release's scope with
 **Skip for preview releases** — the update script picks the newest
 non-draft release and does not filter prereleases.
 
+`git-flow-next` is in homebrew-core (`brew install git-flow-next`, no tap
+needed — that's what install instructions should point people to), and
+Homebrew's own `BrewTestBot` auto-bumps that formula on every release,
+usually within hours of the tag. This step keeps `gittower/tap` updated
+as a fallback: it covers the gap before core's bump lands, and stays
+useful if core's automation ever stalls on a given release. Do not wait
+on it or treat it as blocking — it is not the primary install path.
+
 After the GitHub release is published, update the Homebrew formula:
 
 ```bash
@@ -168,45 +348,42 @@ manual `git add`/`git commit` needed, only the push.
 
 Repository: https://github.com/gittower/homebrew-tap
 
-### 9. Submit WinGet Manifest
+### 9. Verify the WinGet Submission
 
-**Skip for preview releases** — the WinGet community repo is for stable
-versions only.
+**Skipped automatically for preview releases** — the workflow gates the
+`winget` job on the tag being stable, so there is nothing to check after
+a preview.
 
-This is an **interim manual step** until manifest submission is automated in
-the release workflow. It publishes the new version to WinGet by opening a PR
-against `microsoft/winget-pkgs` with
-[komac](https://github.com/russellbanks/Komac), which derives the SHA-256
-hashes and release notes automatically.
-
-Prerequisites (one-time):
+The `winget` job in the release workflow already submitted the manifest
+(see [WinGet Publishing](#winget-publishing)). Confirm the PR was
+opened:
 
 ```bash
-brew install komac                                # cross-platform manifest tool
-gh repo fork microsoft/winget-pkgs --clone=false  # komac PRs from your fork
+gh pr list --repo microsoft/winget-pkgs --state all \
+  --search "in:title GitTower.GitFlowNext X.Y.Z"
 ```
 
-Submit (run only after the GitHub release from step 6 is live — komac
-downloads the release zips to hash them):
+One PR covering all three Windows architectures should be listed.
+Microsoft's validation bots normally auto-merge it within a few hours —
+**that merge is not a release gate**, so there is no need to wait for it
+here.
+
+If no PR was opened, check the `winget` job in the release run. The job
+is `continue-on-error`, so it can be marked failed while the run's
+conclusion stays green — which is why `gh run rerun --failed` does not
+help here. Fix the cause, then look the job id up and re-run that job
+alone:
 
 ```bash
-export GITHUB_TOKEN=$(gh auth token)   # needs public_repo scope; gh's repo scope covers it
-komac update GitTower.GitFlowNext \
-  --version X.Y.Z \
-  --urls \
-    "https://github.com/gittower/git-flow-next/releases/download/vX.Y.Z/git-flow-next-vX.Y.Z-windows-amd64.zip" \
-    "https://github.com/gittower/git-flow-next/releases/download/vX.Y.Z/git-flow-next-vX.Y.Z-windows-386.zip" \
-  --submit
+gh run view <run-id> --json jobs --jq \
+  '.jobs[] | select(.name == "Submit WinGet manifest") | .databaseId'
+gh run rerun --job <job-id>
 ```
 
-komac forks/updates `winget-pkgs`, pushes a branch, and opens the PR. Note
-the PR URL it prints — Microsoft's validation bots run automatically and
-normally auto-merge within a few hours, so no manual merge is needed. To
-preview the manifests first, swap `--submit` for `--dry-run --output <dir>`.
+Do not run komac by hand.
 
-The manifest covers x64 and x86; arm64 is shipped in the release but not yet
-in the WinGet manifest. **Scoop needs no action** — its Main-bucket manifest
-has `checkver`/`autoupdate`, so Scoop's excavator bot updates it
+**Scoop needs no action** — its Main-bucket manifest has
+`checkver`/`autoupdate`, so Scoop's excavator bot updates it
 automatically after each release.
 
 Repository: https://github.com/microsoft/winget-pkgs
@@ -232,6 +409,18 @@ separate deploy step.
 
 Repository: https://github.com/gittower/git-flow-next-website
 
+### 11. Post a Release Announcement
+
+**Skip for preview releases.**
+
+Post a short announcement in [GitHub Discussions](https://github.com/gittower/git-flow-next/discussions), category **Announcements**. Do this for every stable release, not just large ones — a two-sentence post for a patch release is fine; the point is a reliable place to look for what changed, not a launch event every time.
+
+- **Title**: `vX.Y.Z released` (a launch-style title like "X.Y.Z is here!" is reserved for major milestones — 1.0 was the one so far).
+- **Body**: lead with 1–2 sentences on the headline change, then the notable `Added`/`Changed` items from the new CHANGELOG.md section in your own words — not a verbatim changelog dump. Skip items that are purely internal or doc-only even if they made the changelog. Link the GitHub release and, since the website's changelog page is synced in step 10, the changelog page. Follow [GITHUB_GUIDELINES.md](GITHUB_GUIDELINES.md) for tone and formatting (no emoji, h3 sections if the post is long enough to need them, no hard-wrapping).
+- **Related discussions**: if the release closes out or directly addresses an open Discussion (an Ideas/Roadmap post, or one already converted to a tracked issue via "Closing this in favor of #NNN"), reply there too with a link to the announcement — check the Ideas and Roadmap categories for anything the release resolves before posting.
+
+Show the drafted announcement for review before posting — it's a public post, same as any other outward-facing content.
+
 ## Preview Releases
 
 For preview releases, use suffixes:
@@ -240,8 +429,10 @@ For preview releases, use suffixes:
 - Beta: `v1.0.0-beta.1`
 - Release candidate: `v1.0.0-rc.1`
 
-These are automatically marked as prereleases on GitHub. Do **not** update
-the Homebrew tap, the WinGet manifest, or the website for preview releases.
+These are automatically marked as prereleases on GitHub, and the
+workflow skips the WinGet submission for them on its own. Do **not**
+update the Homebrew tap or the website, or post a Discussions
+announcement, for preview releases.
 
 ## Checklist
 
@@ -255,8 +446,10 @@ the Homebrew tap, the WinGet manifest, or the website for preview releases.
 - [ ] Committed: `chore: Bump version to X.Y.Z`
 - [ ] Pushed to main
 - [ ] Created and pushed tag
+- [ ] Verified the Windows signing job succeeded
 - [ ] Verified GitHub release: artifacts, checksums, non-empty release notes
 - [ ] Stamped milestone: renamed `Next` → `vX.Y.Z`, closed it, opened new `Next` — skip for previews
-- [ ] Updated Homebrew tap (`ruby update_formula.rb` + `git push`) — skip for previews
-- [ ] Submitted WinGet manifest (`komac update ... --submit`) — skip for previews
+- [ ] Updated Homebrew tap fallback (`ruby update_formula.rb` + `git push`) — skip for previews; homebrew-core auto-bumps separately and is the documented install path
+- [ ] Verified the WinGet PR was opened against `microsoft/winget-pkgs` — skip for previews
 - [ ] Updated website: version + changelog (every release), command/config docs (if changed) — skip for previews
+- [ ] Posted a Discussions announcement, and replied on any Discussion the release closes out — skip for previews

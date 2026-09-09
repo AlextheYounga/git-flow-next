@@ -18,7 +18,7 @@ The finish operation follows a strict state machine with these steps:
 1. **Merge**: Merges the topic branch to its parent branch using the configured upstream strategy
 2. **Create Tag**: Optionally creates and signs tags (if configured)
 3. **Update Children**: Updates any child branches that have `autoUpdate=true` using their downstream strategies
-4. **Delete Branch**: Optionally deletes the topic branch (local and/or remote)
+4. **Delete Branch**: Checks out the integration branch, optionally deletes the topic branch (local and/or remote), and reports the branch you are left on
 
 The operation maintains a persistent state file that allows it to resume after conflicts. If conflicts occur during any merge operation (main merge or child updates), the state is saved and the operation can be continued with **--continue** or aborted with **--abort**.
 
@@ -130,6 +130,9 @@ The operation maintains a persistent state file that allows it to resume after c
 **--ff**
 : Allow fast-forward merge when possible (default)
 
+**--ff-only**
+: Require that the merge into the parent branch be a fast-forward. This is a precondition, not a merge strategy: if the parent branch carries any commit the topic branch does not — whether the two have truly diverged or the parent is merely ahead — finish runs the configured fetch and then aborts before touching any local branch, tag or the working tree, so what lands on the parent is exactly the tested topic tip. Integrate the parent into the topic branch, re-test, and finish again. The condition is re-checked immediately before the merge, so a parent branch advanced in the meantime — by the pre-finish hook or by a concurrent process — is caught as well; that later abort still performs no merge, creates no tag and deletes no branch, but it is not a no-op, because the pre-finish hook has already run and whatever it did stands. The merge itself is run with Git's own `--ff-only`, so a repository that sets `merge.ff = false` still gets a fast-forward rather than a merge commit, and a parent that moves even later is refused and reported as the same error, with nothing merged — including a parent that moved *past* the topic tip, which Git's `--ff-only` calls "already up to date" and would leave unlanded. `--ff-only` never rewrites the topic branch to make it land: combined with a rebase strategy, the rebase step is skipped — a topology that satisfies the precondition makes it a no-op anyway, and one that does not must be reported rather than rebased away. Overrides git config setting `gitflow.<type>.finish.ff-only`.
+
 ### Remote Fetch Options
 
 **--fetch**
@@ -159,6 +162,24 @@ When pushing branches, finish pushes the target (parent) branch first, followed 
 If no remote is configured, the push stage is skipped with a note and finish still exits successfully. If a push is rejected (for example a non-fast-forward update because the remote has diverged), finish exits with an error; the local finish is already complete and nothing is rolled back — re-run the push manually after reconciling.
 
 CLI push flags are not persisted across `--continue`. Options are re-resolved on continue, so to enable a push that must survive a conflict-and-continue, set the `gitflow.<type>.finish.push` config key rather than relying on the flag.
+
+### Worktree Cleanup
+
+A branch checked out in a linked worktree cannot be deleted while it is checked out there, so once the merge (and any child-branch updates) complete, finish frees the topic branch's worktree before deleting the branch. What "freeing" means depends on who created it: git-flow removes the ones it created; a worktree created by hand (`git worktree add`) is kept, with its HEAD detached from the branch instead — the directory and every file in it, including uncommitted work, stay exactly as they were. Neither flag has a git config equivalent; both are CLI-only, like **git-flow-checkout**(1)'s **--worktree**.
+
+**--keep-worktree**
+: Keep the branch's worktree instead of removing it, even when git-flow created it. The directory survives on a detached HEAD, and the branch is still deleted. Has no additional effect on a worktree git-flow did not create, which is always detached rather than removed. Persisted across **--continue**, so a conflict resolved after finishing with this flag still detaches rather than removes.
+
+**--force-worktree**, **-W**
+: Remove a git-flow-created worktree even if it has uncommitted or untracked changes, discarding them. Only applies to the removal path — detaching never needs it, since detaching changes no files. If the worktree has a merge, rebase, bisect, cherry-pick, or revert in progress, finish is refused before the merge starts, regardless of **--force-worktree**: an in-progress operation cannot be abandoned by either freeing path. Persisted across **--continue** like **--keep-worktree**.
+
+The worktree pre-flight (the dirty/in-progress check above) runs before the merge starts, and again, identically, at the top of a resumed **--continue** — a finish that reaches branch deletion by either path never arrives there with an unfreeable worktree. **--keep**/**--keeplocal** (which retain the branch itself) skip worktree handling entirely: freeing a worktree is only ever done because the branch is about to disappear.
+
+If you are standing inside the worktree being removed, the destination written to **GIT_FLOW_CD_FILE** (see **git-flow-worktree**(1)) is wherever finish actually landed: ordinarily the parent branch's own worktree if it has one, otherwise the main worktree, but if an auto-update child base branch ended up checked out there instead (see below), that worktree — not the main worktree — is still the right destination, since it is where the operation itself finished. Detaching never navigates: the directory stays exactly where it is. A branch with no worktree, or one checked out in the main worktree, is unaffected by either flag.
+
+The rebase strategy (**--rebase**, or `gitflow.<type>.finish.rebase`) is the one combination this does not cover: finish refuses outright when the topic branch has its own separate worktree and the merge would actually rebase (not skipped, as it is under **--ff-only**), naming the worktree and suggesting **--merge**, **--squash**, or removing the worktree first. Merge and squash both work correctly from inside such a worktree; only rebase does not yet.
+
+A child base branch due for auto-update (see **git-flow-config**(5) on `autoUpdate`) is checked out wherever finish's own merge landed, not in its own worktree — so if it has its own separate worktree, finish refuses outright before the merge starts, naming the branch and its worktree and suggesting **git flow worktree remove**. Refusing early here matters more than for the topic branch itself: by the time this checkout would otherwise be attempted, the merge (and any tag) have already completed, and there is no clean way back.
 
 ### Hook Control
 
@@ -248,6 +269,7 @@ The following options modify strategy behavior:
 - **--preserve-merges**: Only valid with rebase operations
 - **--no-ff**: Forces creation of merge commits, even for fast-forward cases
 - **--ff**: Allows fast-forward merges when possible (default)
+- **--ff-only**: Requires the merge into the parent to be a fast-forward. `--ff`, `--no-ff` and `--ff-only` are three values of one setting, so combining `--ff-only` with either of the others is rejected, as is combining it with a squash strategy (squashing always creates a new commit). It combines with a rebase strategy, but suppresses the rebase itself, since `--ff-only` never rewrites the topic branch to make it land. It constrains the upstream merge only — the automatic update of child base branches still creates merge commits as usual.
 
 ## MESSAGE PLACEHOLDERS
 
@@ -366,6 +388,11 @@ Create merge commit even for fast-forward:
 git flow feature finish my-feature --no-ff
 ```
 
+Refuse to finish unless the parent can be fast-forwarded:
+```bash
+git flow feature finish my-feature --ff-only
+```
+
 Override configured squash with regular merge:
 ```bash
 git flow feature finish my-feature --no-squash
@@ -414,6 +441,23 @@ Useful in CI/CD environments where hooks might interfere:
 git flow release finish 1.2.0 --no-verify --tag
 ```
 
+### Worktree Cleanup
+
+Finish a branch with a git-flow-created worktree (the worktree is removed automatically):
+```bash
+git flow feature finish my-feature
+```
+
+Finish the branch but keep its worktree, detached:
+```bash
+git flow feature finish my-feature --keep-worktree
+```
+
+Finish a branch whose git-flow-created worktree has uncommitted changes:
+```bash
+git flow feature finish my-feature --force-worktree
+```
+
 ### Pushing After Finish
 
 Push the target branch (and any auto-updated child branches) plus the created tag after finishing:
@@ -449,6 +493,8 @@ For release and hotfix branches, finish typically performs dual merges:
 
 After merging to the parent, any child branches configured with `autoUpdate=true` will be automatically updated with the new changes from their parent branch. Each child branch uses its own configured downstream strategy for receiving updates.
 
+Child branches are updated in alphabetical order by branch name. The order is stable across runs, so it also determines where a finish interrupted by a conflict resumes.
+
 The update process:
 1. Checks out each child branch in sequence
 2. Merges the parent branch using the child's downstream strategy
@@ -459,6 +505,12 @@ Only branches with `autoUpdate=true` are updated:
 ```bash
 git config gitflow.branch.develop.autoUpdate true
 ```
+
+### Landing Branch
+
+A completed finish leaves you on the **integration branch**: the last auto-update child of the topic branch's parent — the alphabetically last one when there are several — or on the parent itself when it has no auto-update children. In the default configuration that means `git flow release finish` and `git flow hotfix finish` end on `develop` rather than `main`, and `git flow feature finish` ends on `develop` as before. Finish reports the result as `You are now on branch '<name>'`.
+
+The branch is resolved from the configured topology, not from a branch named `develop`, so it is well defined for custom branch names. The rule is identical whether the topic branch is deleted or kept with **--keep**, on the first run and on **--continue** after a conflict, and for every merge strategy. **--abort** is unaffected: it returns you to the topic branch.
 
 ## CONFIGURATION
 
@@ -477,6 +529,7 @@ git config gitflow.<type>.finish.rebase true
 git config gitflow.<type>.finish.squash false
 git config gitflow.<type>.finish.preserve-merges true
 git config gitflow.<type>.finish.no-ff true
+git config gitflow.<type>.finish.ff-only true
 
 # Tag creation overrides
 git config gitflow.<type>.finish.sign true
@@ -496,29 +549,26 @@ git config gitflow.<type>.finish.noverify true
 ## EXIT STATUS
 
 **0**
-: Successful finish operation
+: Success.
 
 **1**
-: Topic branch not found
+: git-flow is not initialized.
 
 **2**
-: Git operation failed (conflicts, etc.)
+: Invalid input (an unknown branch type, an invalid branch name, or conflicting options such as `--ff-only` combined with `--no-ff`, `--ff`, or a squash strategy).
 
 **3**
-: Invalid branch name or configuration
-
-**4**
-: Merge conflicts require manual resolution
+: A Git operation failed, a merge or rebase is already in progress, unresolved conflicts remain, a required fetch failed, or there is no in-progress operation to continue.
 
 **5**
-: Tag creation failed
+: A required branch (the topic branch or its parent) does not exist.
 
 **6**
-: GPG signing failed
+: A validation error (the topic or parent branch is not in sync with its remote, the `--ff-only` precondition failed because the parent carries commits the topic branch does not, the branch's git-flow-created worktree has uncommitted or untracked changes and `--force-worktree` was not given, its worktree has a merge, rebase, bisect, cherry-pick, or revert in progress, the rebase strategy was requested against a topic branch that has its own separate worktree, or an auto-update child base branch has its own separate worktree).
 
 ## SEE ALSO
 
-**git-flow**(1), **git-flow-start**(1), **git-flow-config**(1), **git-flow-update**(1), **gitflow-config**(5)
+**git-flow**(1), **git-flow-start**(1), **git-flow-config**(1), **git-flow-update**(1), **git-flow-delete**(1), **git-flow-worktree**(1), **gitflow-config**(5)
 
 ## NOTES
 

@@ -32,6 +32,7 @@ type BranchConfig struct {
 	AutoUpdate         bool
 	Tag                bool   // whether to create a tag when finishing
 	TagPrefix          string // prefix to use for tag names
+	Worktree           bool   // whether 'start' creates a worktree for this branch type by default
 }
 
 // ResolveBranchName resolves a branch reference to its canonical (stored) name
@@ -49,6 +50,24 @@ func (c *Config) ResolveBranchName(name string) (canonical string, found bool) {
 		}
 	}
 	return "", false
+}
+
+// TrunkBranch returns the configuration's trunk branch — the base branch with no
+// parent. When several base branches have no parent (no shipped preset produces
+// that) the lexicographically smallest name wins, so the result never depends on
+// Go's randomized map iteration order. It returns "" for a configuration with no
+// trunk.
+func (c *Config) TrunkBranch() string {
+	trunk := ""
+	for name, branch := range c.Branches {
+		if branch.Type != string(BranchTypeBase) || branch.Parent != "" {
+			continue
+		}
+		if trunk == "" || name < trunk {
+			trunk = name
+		}
+	}
+	return trunk
 }
 
 // MergeStrategy represents the strategy for merging branches
@@ -200,7 +219,7 @@ func Load(repo *git.Repo) (*Config, error) {
 		Branches:      make(map[string]BranchConfig),
 	}
 
-	// Load all gitflow.* command-specific config at once
+	// Load all gitflow.* config at once
 	allGitflowConfig, err := loadAllGitflowConfig(repo)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load gitflow config: %w", err)
@@ -219,73 +238,71 @@ func Load(repo *git.Repo) (*Config, error) {
 		return nil, fmt.Errorf("failed to load gitflow branch config: %w", err)
 	}
 
-	// Process branch configurations from command output.
-	//
-	// Branch subsection names (gitflow.branch.<name>) are treated
-	// case-insensitively for identity but their original case is preserved
-	// as canonical (mirrors core.ignorecase semantics). The first-seen
-	// casing of a branch name wins as the canonical key; later properties of
-	// the same branch fold into that entry. The name itself may contain dots
-	// (e.g. gitflow.branch.custom.main.type), so it is reconstructed from all
-	// segments between "gitflow.branch." and the final one. Property names
-	// (the last segment) are legitimately case-insensitive in git config and
-	// are lowercased so the BranchConfig field lookups below match regardless
-	// of stored case.
+	config.Branches = ParseBranchConfigLines(branchLines)
+
+	// If no branches were loaded, use default config
+	if len(config.Branches) == 0 {
+		return DefaultConfig(), nil
+	}
+
+	return config, nil
+}
+
+// ParseBranchConfigLines converts raw `git config --get-regexp gitflow.branch.`
+// output lines into BranchConfig objects keyed by canonical branch name.
+//
+// Branch subsection names (gitflow.branch.<name>) are treated case-insensitively
+// for identity but their original case is preserved as canonical (mirrors
+// core.ignorecase semantics). The first-seen casing of a branch name wins as the
+// canonical key; later properties of the same branch fold into that entry. The
+// name itself may contain dots (e.g. gitflow.branch.custom.main.type), so it is
+// reconstructed from all segments between "gitflow.branch." and the final one.
+// Property names (the last segment) are legitimately case-insensitive in git
+// config and are lowercased so the BranchConfig field lookups match regardless
+// of stored case. Lines that are not branch *definitions* (e.g. the runtime
+// gitflow.branch.<actual>.base key) are still parsed as properties but yield no
+// recognized BranchConfig field.
+func ParseBranchConfigLines(branchLines []string) map[string]BranchConfig {
 	branchMap := make(map[string]map[string]string)
 	// canonicalNames maps a lowercased fold key to the canonical (first-seen)
 	// branch name used as the branchMap key.
 	canonicalNames := make(map[string]string)
 
-	{
-		for _, line := range branchLines {
-			if line == "" {
-				continue
-			}
-
-			parts := strings.SplitN(line, " ", 2)
-			if len(parts) != 2 {
-				continue
-			}
-
-			key := parts[0]
-			value := parts[1]
-
-			// Parse key: gitflow.branch.<branchname>.<property>
-			//
-			// The branch name is a git config subsection and may contain
-			// dots (e.g. gitflow.branch.custom.main.type), so it can span
-			// several dot-separated segments. Git keeps the section
-			// (gitflow) and the variable name (the final segment) dot-free,
-			// so the property is always the last segment and the branch name
-			// is everything between "gitflow.branch." and it.
-			keyParts := strings.Split(key, ".")
-			if len(keyParts) < 4 {
-				continue
-			}
-
-			// Preserve the original branch-name case as canonical, folding
-			// case-insensitively so all properties of the same branch land in
-			// one entry keyed by the first-seen case.
-			rawBranchName := strings.Join(keyParts[2:len(keyParts)-1], ".")
-			foldKey := strings.ToLower(rawBranchName)
-			branchName, ok := canonicalNames[foldKey]
-			if !ok {
-				branchName = rawBranchName
-				canonicalNames[foldKey] = branchName
-			}
-			property := strings.ToLower(keyParts[len(keyParts)-1])
-
-			// Initialize branch map if needed
-			if _, ok := branchMap[branchName]; !ok {
-				branchMap[branchName] = make(map[string]string)
-			}
-
-			// Add property to branch map
-			branchMap[branchName][property] = value
+	for _, line := range branchLines {
+		if line == "" {
+			continue
 		}
+
+		parts := strings.SplitN(line, " ", 2)
+		if len(parts) != 2 {
+			continue
+		}
+
+		key := parts[0]
+		value := parts[1]
+
+		// Parse key: gitflow.branch.<branchname>.<property>
+		keyParts := strings.Split(key, ".")
+		if len(keyParts) < 4 {
+			continue
+		}
+
+		rawBranchName := strings.Join(keyParts[2:len(keyParts)-1], ".")
+		foldKey := strings.ToLower(rawBranchName)
+		branchName, ok := canonicalNames[foldKey]
+		if !ok {
+			branchName = rawBranchName
+			canonicalNames[foldKey] = branchName
+		}
+		property := strings.ToLower(keyParts[len(keyParts)-1])
+
+		if _, ok := branchMap[branchName]; !ok {
+			branchMap[branchName] = make(map[string]string)
+		}
+		branchMap[branchName][property] = value
 	}
 
-	// Convert branch map to BranchConfig objects
+	branches := make(map[string]BranchConfig)
 	for branchName, properties := range branchMap {
 		branchConfig := BranchConfig{
 			Type:               properties["type"],
@@ -296,29 +313,23 @@ func Load(repo *git.Repo) (*Config, error) {
 			Prefix:             properties["prefix"],
 		}
 
-		// Handle boolean properties
 		if autoUpdate, ok := properties["autoupdate"]; ok {
-			branchConfig.AutoUpdate = autoUpdate == "true"
+			branchConfig.AutoUpdate = ParseBool(autoUpdate)
 		}
 		if tag, ok := properties["tag"]; ok {
-			branchConfig.Tag = tag == "true"
+			branchConfig.Tag = ParseBool(tag)
 		}
-
-		// Handle tag prefix
 		if tagPrefix, ok := properties["tagprefix"]; ok {
 			branchConfig.TagPrefix = tagPrefix
 		}
+		if worktreeValue, ok := properties["worktree"]; ok {
+			branchConfig.Worktree = ParseBool(worktreeValue)
+		}
 
-		// Add branch config to config
-		config.Branches[branchName] = branchConfig
+		branches[branchName] = branchConfig
 	}
 
-	// If no branches were loaded, use default config
-	if len(config.Branches) == 0 {
-		return DefaultConfig(), nil
-	}
-
-	return config, nil
+	return branches
 }
 
 // IsInitialized checks if git-flow is initialized in the repository
@@ -401,9 +412,18 @@ func CheckGitFlowAVHConfig(repo *git.Repo) bool {
 func ImportGitFlowAVHConfig(repo *git.Repo) (*Config, error) {
 	config := DefaultConfig()
 
+	// Load all gitflow.* config at once so that command-specific
+	// settings like gitflow.release.finish.push are honoured even
+	// when the repo was initialised with git-flow-avh.
+	allGitflowConfig, err := loadAllGitflowConfig(repo)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load gitflow config: %w", err)
+	}
+	config.CommandConfig = allGitflowConfig
+
 	// Check for custom remote in git-flow-avh config
-	remote, err := repo.GetConfig("gitflow.origin")
-	if err == nil && remote != "" {
+	remote, ok := allGitflowConfig["gitflow.origin"]
+	if ok && remote != "" {
 		config.Remote = remote
 	}
 
@@ -701,11 +721,25 @@ func SaveConfigWithScope(config *Config, scope git.ConfigScope, filePath string)
 			return fmt.Errorf("failed to set auto update for %s: %w", branchName, err)
 		}
 
-		// Set tag configuration only if true (false is default)
-		if branchConfig.Tag {
-			err = git.SetConfigWithScope(fmt.Sprintf("gitflow.branch.%s.tag", branchName), "true", scope, filePath)
+		// Set tag configuration. Written explicitly as true/false rather than
+		// omitted when false: an explicit local false must shadow a true inherited
+		// from an outer git config scope, and the writer stays a faithful
+		// serializer of the in-memory configuration with no special case.
+		err = git.SetConfigWithScope(fmt.Sprintf("gitflow.branch.%s.tag", branchName), strconv.FormatBool(branchConfig.Tag), scope, filePath)
+		if err != nil {
+			return fmt.Errorf("failed to set tag configuration for %s: %w", branchName, err)
+		}
+
+		// Set the worktree default, for TOPIC types only. autoUpdate and tag
+		// above are written unconditionally so an explicit local false shadows a
+		// true inherited from an outer scope; the same reasoning applies here,
+		// but only where the setting means something. A worktree default on a
+		// base branch has no effect — start never creates one for a base branch —
+		// and writing it would put noise into every committed .gitflow.
+		if branchConfig.Type == string(BranchTypeTopic) {
+			err = git.SetConfigWithScope(fmt.Sprintf("gitflow.branch.%s.worktree", branchName), strconv.FormatBool(branchConfig.Worktree), scope, filePath)
 			if err != nil {
-				return fmt.Errorf("failed to set tag configuration for %s: %w", branchName, err)
+				return fmt.Errorf("failed to set worktree configuration for %s: %w", branchName, err)
 			}
 		}
 
